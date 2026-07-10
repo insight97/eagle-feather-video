@@ -9,6 +9,8 @@ let ffmpegReady = false;
 let selectedItems = [];
 let currentAbortController = null;
 let activeBatchPromise = null;
+let currentEstimateAbortController = null;
+let activeEstimatePromise = null;
 let pendingResults = new Map(); // itemId -> { item, path, srcMeta, outMeta }, awaiting a save/discard decision
 let savedPreviews = new Map(); // itemId -> { path, srcMeta, outMeta }, already saved but kept around so the preview can still show it
 let probeCache = new Map(); // itemId -> Promise<srcMeta>, memoized ffprobe of the *original* file
@@ -797,14 +799,21 @@ function setBatchRunningUI(running) {
     cancelButton.disabled = false;
 }
 
+// Shared by startBatch and estimateActiveItemSize -- both need the same
+// "did the user fill in the fields their mode/resolution choice requires"
+// check before touching ffmpeg, just report the failure differently (log
+// panel vs. the estimate result line).
+function validateSettingsOrGetError(settings) {
+    if (settings.sizeMode === 'target-size' && !settings.targetSizeMB) return '請先填寫目標檔案大小';
+    if (settings.resolution === 'custom' && !settings.customHeight) return '請先填寫自訂高度';
+    return null;
+}
+
 function startBatch() {
     const settings = readSettingsSnapshot();
-    if (settings.sizeMode === 'target-size' && !settings.targetSizeMB) {
-        log('請先填寫目標檔案大小');
-        return;
-    }
-    if (settings.resolution === 'custom' && !settings.customHeight) {
-        log('請先填寫自訂高度');
+    const settingsError = validateSettingsOrGetError(settings);
+    if (settingsError) {
+        log(settingsError);
         return;
     }
     persistSettings();
@@ -820,6 +829,60 @@ function startBatch() {
         activeBatchPromise = null;
         setBatchRunningUI(false);
     });
+}
+
+// Estimates output size for whichever item is currently active in the
+// preview, by actually encoding a short sample clip with the current
+// settings and extrapolating -- see FFmpegClient.estimateOutputSize() for
+// why this can't be done as a plain calculation for CRF mode.
+async function estimateActiveItemSize() {
+    const resultEl = document.getElementById('estimate-size-result');
+    const button = document.getElementById('estimate-size-button');
+    const item = selectedItems.find((it) => it.id === activeItemId);
+
+    if (!item) {
+        resultEl.textContent = '請先在左側選擇一支影片';
+        return;
+    }
+    if (!ffmpegReady) {
+        resultEl.textContent = 'FFmpeg 尚未安裝';
+        return;
+    }
+    if (currentAbortController) {
+        resultEl.textContent = '壓縮進行中，請稍後再試';
+        return;
+    }
+
+    const settings = readSettingsSnapshot();
+    const settingsError = validateSettingsOrGetError(settings);
+    if (settingsError) {
+        resultEl.textContent = settingsError;
+        return;
+    }
+
+    button.disabled = true;
+    resultEl.textContent = '取樣預估中...（擷取片段試壓）';
+    currentEstimateAbortController = new AbortController();
+    try {
+        const srcMeta = await probeOriginal(item);
+        const estimatedBytes = await ffmpegClient.estimateOutputSize({
+            inputPath: item.filePath,
+            settings,
+            durationSec: srcMeta.durationSec,
+            sourceAudioCodec: srcMeta.audioCodec,
+            signal: currentEstimateAbortController.signal,
+        });
+        const originalBytes = item.size;
+        const savedPct = originalBytes > 0 ? (100 * (1 - estimatedBytes / originalBytes)).toFixed(1) : null;
+        resultEl.textContent = savedPct !== null
+            ? `預估輸出：約 ${formatBytes(estimatedBytes)}（原始 ${formatBytes(originalBytes)}，約省下 ${savedPct}%）`
+            : `預估輸出：約 ${formatBytes(estimatedBytes)}`;
+    } catch (err) {
+        resultEl.textContent = err.cancelled ? '已取消' : `預估失敗：${err.message}`;
+    } finally {
+        button.disabled = false;
+        currentEstimateAbortController = null;
+    }
 }
 
 async function compressOneItem(item, settings) {
@@ -893,9 +956,13 @@ async function forceStopAllWork() {
     if (currentAbortController && !currentAbortController.signal.aborted) {
         currentAbortController.abort();
     }
-    if (activeBatchPromise) {
-        await activeBatchPromise.catch(() => {});
+    if (currentEstimateAbortController && !currentEstimateAbortController.signal.aborted) {
+        currentEstimateAbortController.abort();
     }
+    await Promise.all([
+        activeBatchPromise?.catch(() => {}),
+        activeEstimatePromise?.catch(() => {}),
+    ]);
     clearAllTempPreviews();
 }
 
@@ -927,6 +994,9 @@ eagle.onPluginCreate(async (plugin) => {
 
     document.getElementById('start-button').addEventListener('click', startBatch);
     document.getElementById('cancel-button').addEventListener('click', cancelBatch);
+    document.getElementById('estimate-size-button').addEventListener('click', () => {
+        activeEstimatePromise = estimateActiveItemSize().finally(() => { activeEstimatePromise = null; });
+    });
     document.getElementById('crf-range').addEventListener('input', updateCrfValueLabel);
     document.querySelectorAll('input[name="size-mode"]').forEach((el) => el.addEventListener('change', updateConditionalFieldVisibility));
     document.getElementById('resolution-select').addEventListener('change', updateConditionalFieldVisibility);
@@ -1010,7 +1080,7 @@ eagle.onPluginCreate(async (plugin) => {
     let readyToClose = false;
     window.onbeforeunload = (event) => {
         if (readyToClose) return; // second pass, after cleanup: let it close
-        if (!currentAbortController && pendingResults.size === 0) return; // nothing to clean up
+        if (!currentAbortController && !currentEstimateAbortController && pendingResults.size === 0) return; // nothing to clean up
 
         forceStopAllWork().finally(() => {
             readyToClose = true;

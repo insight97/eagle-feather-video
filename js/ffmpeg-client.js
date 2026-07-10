@@ -291,6 +291,51 @@ class FFmpegClient {
         }
     }
 
+    // Encodes a short sample clip (not the whole video) with the current
+    // settings and extrapolates the full output size from it. CRF-mode
+    // output size genuinely can't be predicted from settings alone -- it
+    // depends on the video's own content/motion -- so this actually encodes
+    // *something*, just a few seconds instead of the whole thing. Works for
+    // target-size mode too (as a sanity-check encode), though there the
+    // "estimate" is circular since the settings already target a size.
+    async estimateOutputSize({ inputPath, settings, durationSec, sourceAudioCodec, signal }) {
+        if (!durationSec || durationSec <= 0) throw new Error('durationSec is required to estimate output size');
+        const { ffmpeg } = await this.getPaths();
+        const profile = FORMAT_PROFILES[settings.format];
+        if (!profile) throw new Error(`Unknown format: ${settings.format}`);
+
+        const sampleDurationSec = Math.min(6, durationSec);
+        // Sample from ~30% in rather than the very start, which is often
+        // atypical (black frames, logos, static title cards that compress
+        // unrealistically well and would skew the extrapolation).
+        const sampleStart = Math.max(0, Math.min(durationSec * 0.3, durationSec - sampleDurationSec));
+
+        const path = require('path');
+        const os = require('os');
+        const fs = require('fs');
+        const samplePath = path.join(os.tmpdir(), `eagle-compress-sample-${Date.now()}-${Math.random().toString(36).slice(2)}.${profile.container}`);
+
+        // Reuse the exact same encode args the real job would use, then
+        // splice in -ss (input option, fast keyframe seek) before -i and -t
+        // (output option, stop after this long) after it -- the standard
+        // documented ffmpeg pattern for encoding just a slice of a file.
+        const fullArgs = this.buildArgs(settings, { inputPath, outputPath: samplePath, durationSec, sourceAudioCodec });
+        const inputIndex = fullArgs.indexOf('-i');
+        const sampleArgs = [
+            ...fullArgs.slice(0, inputIndex), '-ss', String(sampleStart),
+            ...fullArgs.slice(inputIndex, inputIndex + 2), '-t', String(sampleDurationSec),
+            ...fullArgs.slice(inputIndex + 2),
+        ];
+
+        try {
+            await this._spawnFfmpeg(ffmpeg, sampleArgs, { durationSec: sampleDurationSec, signal });
+            const sampleBytes = fs.statSync(samplePath).size;
+            return Math.round((sampleBytes / sampleDurationSec) * durationSec);
+        } finally {
+            fs.unlink(samplePath, () => {});
+        }
+    }
+
     _cleanupPassLogs(passLogPrefix) {
         const fs = require('fs');
         for (const suffix of ['-0.log', '-0.log.mbtree']) {
