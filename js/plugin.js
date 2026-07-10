@@ -611,6 +611,16 @@ function pausePreviewPlayback() {
     updatePreviewPlayPauseIcon();
 }
 
+function releasePreviewMediaSources() {
+    pausePreviewPlayback();
+    originalPreviewVideos().forEach((video) => {
+        video.removeAttribute('src');
+        video.load();
+    });
+    previewVideoResult.removeAttribute('src');
+    previewVideoResult.load();
+}
+
 async function playPreviewInSync() {
     const videos = previewResultAvailable ? [previewVideoOriginal, previewVideoResult] : [previewVideoOriginal];
     const requestId = ++previewPlayRequestId;
@@ -1025,8 +1035,17 @@ function confirmSave(itemId, mode) {
         try {
             setItemStatus(itemId, '存回 Eagle 中...');
             if (mode === 'replace') {
+                if (itemId === activeItemId) {
+                    releasePreviewMediaSources();
+                    // Let Chromium release Windows file handles before Eagle
+                    // replaces the original file.
+                    await new Promise((resolve) => setTimeout(resolve, 50));
+                }
                 const replaced = await item.replaceFile(outputPath);
-                if (replaced !== true) throw new Error('Eagle 未完成檔案覆蓋');
+                // Current Eagle documents a boolean result, while older builds
+                // may resolve undefined on success. Only an explicit false is
+                // a portable failure signal; rejected promises are caught too.
+                if (replaced === false) throw new Error('Eagle 未完成檔案覆蓋');
             } else {
                 const addedItemId = await eagle.item.addFromPath(outputPath, {
                     name: `${item.name} (compressed)`,
@@ -1381,13 +1400,7 @@ async function forceStopAllWork() {
     ]);
     await Promise.all(Array.from(activeSavePromises.values(), (promise) => promise.catch(() => {})));
 
-    pausePreviewPlayback();
-    originalPreviewVideos().forEach((video) => {
-        video.removeAttribute('src');
-        video.load();
-    });
-    previewVideoResult.removeAttribute('src');
-    previewVideoResult.load();
+    releasePreviewMediaSources();
     clearAllTempPreviews();
     discardCurrentSample();
 }
@@ -1549,6 +1562,10 @@ eagle.onPluginCreate(async (plugin) => {
 
         forceStopAllWork().finally(() => {
             readyToClose = true;
+            // Removing the handler is more reliable than depending on a
+            // second beforeunload pass observing readyToClose, especially in
+            // older Eagle/Electron builds.
+            window.onbeforeunload = null;
             window.close();
         });
         return (event.returnValue = false);
