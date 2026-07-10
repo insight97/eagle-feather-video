@@ -470,10 +470,30 @@ function updatePreviewPlayPauseIcon() {
     document.getElementById('preview-play-pause').textContent = previewVideoOriginal.paused ? '▶' : '⏸';
 }
 
-function togglePreviewPlayPause() {
-    if (previewVideoOriginal.paused) {
+// Calling .play() on both videos "at the same time" doesn't mean they
+// render their first frame at the same wall-clock time -- a freshly loaded
+// or just-seeked video can still need a moment to buffer, and .play() on it
+// just queues playback rather than blocking until ready. That gap is most
+// visible right after enterSamplePreview() sets a brand-new src (nothing
+// buffered yet) or right after seeking backward on loop (buffer momentarily
+// invalidated at the new position), which is exactly what showed up as the
+// result side visibly starting a beat behind the original. Waiting for
+// 'canplay' before starting both together closes that gap.
+function playPreviewInSync() {
+    const startBoth = () => {
         previewVideoOriginal.play().catch(() => {});
         if (previewResultAvailable) previewVideoResult.play().catch(() => {});
+    };
+    if (previewResultAvailable && previewVideoResult.readyState < previewVideoResult.HAVE_FUTURE_DATA) {
+        previewVideoResult.addEventListener('canplay', startBoth, { once: true });
+    } else {
+        startBoth();
+    }
+}
+
+function togglePreviewPlayPause() {
+    if (previewVideoOriginal.paused) {
+        playPreviewInSync();
     } else {
         previewVideoOriginal.pause();
         if (previewResultAvailable) previewVideoResult.pause();
@@ -518,10 +538,7 @@ function handlePreviewSeekInput() {
 function loopSamplePreview() {
     const wasPlaying = !previewVideoOriginal.paused;
     seekPreviewTo(currentSample.start);
-    if (wasPlaying) {
-        previewVideoOriginal.play().catch(() => {});
-        previewVideoResult.play().catch(() => {});
-    }
+    if (wasPlaying) playPreviewInSync();
 }
 
 // Drives the seek bar/time text from the original's natural playback (the
