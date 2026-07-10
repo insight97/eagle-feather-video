@@ -241,7 +241,11 @@ async function detectAndApplyNvenc() {
     status.textContent = available
         ? '偵測到可用的 NVENC 硬體編碼'
         : '未偵測到可用的 NVENC，將使用 CPU 軟體編碼';
-    if (!available) checkbox.checked = false;
+    if (!available) {
+        checkbox.checked = false;
+        const reason = ffmpegClient.getNvencError();
+        if (reason) log(`NVENC 偵測失敗: ${reason}`);
+    }
 }
 
 // True once at least one video is selected and FFmpeg is ready (covers both

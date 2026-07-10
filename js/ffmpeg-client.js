@@ -96,9 +96,17 @@ class FFmpegClient {
                 this._nvencAvailable = true;
             } catch (err) {
                 this._nvencAvailable = false;
+                // Surfaced via getNvencError() so the UI can log *why* --
+                // "not detected" alone isn't debuggable (missing NVENC build,
+                // no/old driver, no supported GPU are all different fixes).
+                this._nvencError = (err.stderr || err.message || String(err)).toString().trim().slice(-500);
             }
         }
         return this._nvencAvailable;
+    }
+
+    getNvencError() {
+        return this._nvencError || null;
     }
 
     // Probes a media file with ffprobe, returning normalized stats used both
