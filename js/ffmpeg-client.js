@@ -29,6 +29,19 @@ function parseFfprobeStream(streams, type) {
     return streams.find((s) => s.codec_type === type) || null;
 }
 
+// Audio codecs each container can hold natively without re-encoding.
+// Intentionally narrow (not an exhaustive muxer-compatibility matrix) -- it
+// covers the common real-world cases (AAC-in-MP4 kept as MP4, Opus-in-WebM
+// kept as WebM); anything else falls back to re-encoding in buildArgs().
+const NATIVE_AUDIO_CODECS_BY_CONTAINER = {
+    mp4: new Set(['aac']),
+    webm: new Set(['opus', 'vorbis']),
+};
+
+function canCopyAudio(sourceAudioCodec, container) {
+    return !!sourceAudioCodec && !!NATIVE_AUDIO_CODECS_BY_CONTAINER[container]?.has(sourceAudioCodec);
+}
+
 // Splits a raw ffmpeg -progress (pipe:1, key=value per line, blocks
 // separated by a "progress=continue|end" line) stream into parsed blocks.
 class ProgressParser {
@@ -134,16 +147,18 @@ class FFmpegClient {
         }
 
         const videoStream = parseFfprobeStream(data.streams || [], 'video');
+        const audioStream = parseFfprobeStream(data.streams || [], 'audio');
         const format = data.format || {};
 
-        // ponytail: only the fields renderActivePreview()/metaLine() actually
-        // display. fps/bitRate/audioCodec are one-liners from the same JSON
-        // if a future preview line wants them.
+        // ponytail: fps/bitRate aren't displayed anywhere -- one-liners from
+        // the same JSON if a future preview line wants them. audioCodec *is*
+        // used, by buildArgs()'s "keep original audio" copy-vs-reencode check.
         return {
             durationSec: parseFloat(format.duration || videoStream?.duration || '0') || 0,
             width: videoStream ? parseInt(videoStream.width, 10) : null,
             height: videoStream ? parseInt(videoStream.height, 10) : null,
             videoCodec: videoStream?.codec_name || null,
+            audioCodec: audioStream?.codec_name || null,
             sizeBytes: parseInt(format.size || '0', 10) || null,
         };
     }
@@ -154,7 +169,7 @@ class FFmpegClient {
     // passLogPrefix is required when pass is set (two-pass target-size mode)
     // so the pass-1 log lands in a known, cleanable location instead of
     // ffmpeg's default of the process's cwd.
-    buildArgs(settings, { inputPath, outputPath, pass, durationSec, passLogPrefix }) {
+    buildArgs(settings, { inputPath, outputPath, pass, durationSec, passLogPrefix, sourceAudioCodec }) {
         const profile = FORMAT_PROFILES[settings.format];
         if (!profile) throw new Error(`Unknown format: ${settings.format}`);
         // NVENC only covers H.264/H.265 (profile.nvencCodec is null for VP9);
@@ -162,7 +177,7 @@ class FFmpegClient {
         // a stale "nvenc" setting left over from switching format is harmless.
         const useNvenc = settings.hwAccel === 'nvenc' && profile.nvencCodec;
         const videoCodec = useNvenc ? profile.nvencCodec : profile.videoCodec;
-        const { presetMode, audioCodec } = profile;
+        const { container, presetMode, audioCodec } = profile;
 
         // -progress writes machine-readable key=value blocks to stdout;
         // -nostats suppresses ffmpeg's normal human-readable progress line so
@@ -217,13 +232,16 @@ class FFmpegClient {
         // ---- audio ----
         if (settings.audioMode === 'remove') {
             args.push('-an');
+        } else if (settings.audioMode === 'bitrate') {
+            args.push('-c:a', audioCodec, '-b:a', `${settings.audioBitrateKbps}k`);
+        } else if (canCopyAudio(sourceAudioCodec, container)) {
+            // "Keep original" should mean exactly that -- copy the stream
+            // untouched (same bitrate, same quality, and much faster) rather
+            // than silently re-encoding it. Only safe when the source codec
+            // is one the target container can hold as-is.
+            args.push('-c:a', 'copy');
         } else {
-            args.push('-c:a', audioCodec);
-            if (settings.audioMode === 'bitrate') {
-                args.push('-b:a', `${settings.audioBitrateKbps}k`);
-            } else {
-                args.push('-b:a', '160k'); // "keep original" still needs a re-encode target when container/codec changes
-            }
+            args.push('-c:a', audioCodec, '-b:a', '160k'); // re-encode is unavoidable (incompatible codec/container); 160k is a reasonable default, not a match to the source
         }
 
         // ---- custom extra args (advanced mode; whitespace-split only) ----
@@ -242,7 +260,7 @@ class FFmpegClient {
 
     // Runs one compression job end-to-end. onProgress receives { percent,
     // speed } updates. Pass an AbortSignal to allow cancelling mid-flight.
-    async compress({ inputPath, outputPath, settings, durationSec, onProgress, signal }) {
+    async compress({ inputPath, outputPath, settings, durationSec, sourceAudioCodec, onProgress, signal }) {
         const { ffmpeg } = await this.getPaths();
         const profile = FORMAT_PROFILES[settings.format];
         const useNvenc = settings.hwAccel === 'nvenc' && profile?.nvencCodec;
@@ -257,17 +275,17 @@ class FFmpegClient {
             const os = require('os');
             const passLogPrefix = path.join(os.tmpdir(), `eagle-compress-pass-${Date.now()}-${Math.random().toString(36).slice(2)}`);
             try {
-                await this._spawnFfmpeg(ffmpeg, this.buildArgs(settings, { inputPath, outputPath, pass: 1, durationSec, passLogPrefix }), {
+                await this._spawnFfmpeg(ffmpeg, this.buildArgs(settings, { inputPath, outputPath, pass: 1, durationSec, passLogPrefix, sourceAudioCodec }), {
                     durationSec, onProgress: (p) => onProgress?.({ ...p, percent: p.percent / 2 }), signal,
                 });
-                await this._spawnFfmpeg(ffmpeg, this.buildArgs(settings, { inputPath, outputPath, pass: 2, durationSec, passLogPrefix }), {
+                await this._spawnFfmpeg(ffmpeg, this.buildArgs(settings, { inputPath, outputPath, pass: 2, durationSec, passLogPrefix, sourceAudioCodec }), {
                     durationSec, onProgress: (p) => onProgress?.({ ...p, percent: 50 + p.percent / 2 }), signal,
                 });
             } finally {
                 this._cleanupPassLogs(passLogPrefix);
             }
         } else {
-            await this._spawnFfmpeg(ffmpeg, this.buildArgs(settings, { inputPath, outputPath, durationSec }), {
+            await this._spawnFfmpeg(ffmpeg, this.buildArgs(settings, { inputPath, outputPath, durationSec, sourceAudioCodec }), {
                 durationSec, onProgress, signal,
             });
         }

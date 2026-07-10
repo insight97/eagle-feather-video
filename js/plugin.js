@@ -807,6 +807,7 @@ async function runBatchLoop(settings) {
                 outputPath: outPath,
                 settings,
                 durationSec: srcMeta.durationSec,
+                sourceAudioCodec: srcMeta.audioCodec,
                 signal: currentAbortController.signal,
                 onProgress: ({ percent }) => setItemStatus(item.id, `壓縮中 ${percent.toFixed(0)}%`),
             });
