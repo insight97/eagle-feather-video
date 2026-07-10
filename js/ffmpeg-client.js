@@ -89,8 +89,12 @@ class FFmpegClient {
         if (this._nvencAvailable === undefined) {
             try {
                 const { ffmpeg } = await this.getPaths();
+                // 256x256 -- NVENC rejects frames below its minimum encode
+                // dimension (observed failure at 64x64: "Frame Dimension
+                // less than the minimum supported value"), so the test frame
+                // has to be a real-ish size, not the smallest possible one.
                 await this._run(ffmpeg, [
-                    '-hide_banner', '-f', 'lavfi', '-i', 'color=black:s=64x64:d=0.1',
+                    '-hide_banner', '-f', 'lavfi', '-i', 'color=black:s=256x256:d=0.1',
                     '-frames:v', '1', '-c:v', 'h264_nvenc', '-f', 'null', '-',
                 ]);
                 this._nvencAvailable = true;
