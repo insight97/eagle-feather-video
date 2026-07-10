@@ -588,12 +588,13 @@ html, body {
 
 .button-row {
     display: flex;
+    flex-wrap: wrap;
     gap: 8px;
 }
 
 #start-button,
 #start-active-button {
-    flex: 1;
+    flex: 1 1 120px;
     background: #3f6fd1;
     border: none;
     color: white;
@@ -616,6 +617,7 @@ html, body {
 }
 
 #cancel-button {
+    flex: 1 0 100%;
     padding: 10px 16px;
     border-radius: 6px;
     font-size: 14px;

@@ -9,6 +9,12 @@ let ffmpegReady = false;
 let selectedItems = [];
 let currentAbortController = null;
 let activeBatchPromise = null;
+let resolveActiveBatch = null;
+let compressionQueue = []; // [{ item, settings }], settings are snapshotted when enqueued
+let queuedCompressionItemIds = new Set();
+let runningCompressionTasks = new Map(); // itemId -> Promise
+let schedulerConcurrency = 1;
+let compressionCancelling = false;
 let currentEstimateAbortController = null;
 let activeEstimatePromise = null;
 let activeSavePromises = new Map(); // itemId -> in-flight Eagle add/replace promise
@@ -273,11 +279,15 @@ async function detectAndApplyNvenc() {
 // Shared readiness gate for both compression scopes. Item-specific pending
 // and saving state is handled separately by canCompressItem().
 function canStart() {
-    return ffmpegReady && !currentAbortController && !currentEstimateAbortController;
+    return ffmpegReady && !currentEstimateAbortController && !compressionCancelling;
 }
 
 function canCompressItem(item) {
-    return !!item && !pendingResults.has(item.id) && !activeSavePromises.has(item.id);
+    return !!item
+        && !pendingResults.has(item.id)
+        && !activeSavePromises.has(item.id)
+        && !queuedCompressionItemIds.has(item.id)
+        && !runningCompressionTasks.has(item.id);
 }
 
 function updateStartButtonState() {
@@ -833,7 +843,7 @@ function enterSamplePreview() {
 function resetSampleMode() {
     previewMode = 'normal';
     document.getElementById('exit-sample-preview').hidden = true;
-    document.getElementById('estimate-size-button').disabled = false;
+    document.getElementById('estimate-size-button').disabled = !!activeBatchPromise;
     discardCurrentSample();
 }
 
@@ -1176,17 +1186,13 @@ function updateCrfValueLabel() {
 function setBatchRunningUI(running) {
     const startAllButton = document.getElementById('start-button');
     const startActiveButton = document.getElementById('start-active-button');
-    startAllButton.hidden = running;
-    startActiveButton.hidden = running;
-    if (running) {
-        startAllButton.disabled = true;
-        startActiveButton.disabled = true;
-    } else {
-        updateStartButtonState();
-    }
+    startAllButton.hidden = false;
+    startActiveButton.hidden = false;
+    updateStartButtonState();
     const cancelButton = document.getElementById('cancel-button');
     cancelButton.hidden = !running;
     cancelButton.disabled = false;
+    document.getElementById('estimate-size-button').disabled = running || previewMode === 'sample';
 }
 
 // Shared by startBatch and estimateActiveItemSize -- both need the same
@@ -1204,7 +1210,7 @@ function validateSettingsOrGetError(settings) {
 }
 
 function startBatch(items, scopeLabel) {
-    if (currentAbortController || currentEstimateAbortController) return;
+    if (currentEstimateAbortController || compressionCancelling) return;
     const itemsToCompress = items.filter(canCompressItem);
     if (itemsToCompress.length === 0) {
         log('沒有可壓縮的影片；待確認或正在存檔的項目會先略過');
@@ -1219,17 +1225,22 @@ function startBatch(items, scopeLabel) {
     }
     persistSettings();
 
-    log(settings.concurrency > 1
-        ? `開始壓縮${scopeLabel}：${itemsToCompress.length} 支影片（同時處理 ${settings.concurrency} 支）`
-        : `開始壓縮${scopeLabel}：${itemsToCompress.length} 支影片`);
-    currentAbortController = new AbortController();
-    setBatchRunningUI(true);
+    const wasRunning = !!activeBatchPromise;
+    schedulerConcurrency = settings.concurrency;
+    for (const item of itemsToCompress) {
+        compressionQueue.push({ item, settings: { ...settings } });
+        queuedCompressionItemIds.add(item.id);
+        setItemStatus(item.id, '排隊中...');
+    }
 
-    activeBatchPromise = runBatchLoop(itemsToCompress, settings).finally(() => {
-        currentAbortController = null;
-        activeBatchPromise = null;
-        setBatchRunningUI(false);
-    });
+    log(wasRunning
+        ? `已加入壓縮佇列：${itemsToCompress.length} 支影片（等待 ${compressionQueue.length} 支）`
+        : settings.concurrency > 1
+            ? `開始壓縮${scopeLabel}：${itemsToCompress.length} 支影片（同時處理 ${settings.concurrency} 支）`
+            : `開始壓縮${scopeLabel}：${itemsToCompress.length} 支影片`);
+    ensureCompressionSession();
+    pumpCompressionQueue();
+    updateStartButtonState();
 }
 
 // Estimates output size for whichever item is currently active in the
@@ -1345,6 +1356,11 @@ async function compressOneItem(item, settings) {
         });
 
         const outMeta = await ffmpegClient.probe(outPath);
+        if (currentAbortController.signal.aborted) {
+            const cancelled = new Error('Compression cancelled');
+            cancelled.cancelled = true;
+            throw cancelled;
+        }
         showPreview(item, outPath, { srcMeta: { ...srcMeta, sizeBytes: item.size }, outMeta });
         outputRetainedForPreview = true;
         log(`壓縮完成，等待確認存檔: ${item.name}`);
@@ -1361,41 +1377,81 @@ async function compressOneItem(item, settings) {
     }
 }
 
-// Runs a fixed snapshot through a pool of settings.concurrency workers, each
-// pulling the next item off a shared cursor -- a plain worker-pool loop,
-// no library needed for this. Concurrency defaults to 1 (the original
-// sequential behavior); raising it helps when one ffmpeg process isn't
-// saturating all CPU cores (common at smaller resolutions or a fast preset).
-async function runBatchLoop(items, settings) {
-    let cursor = 0;
-    async function worker() {
-        while (cursor < items.length) {
-            await compressOneItem(items[cursor++], settings);
-        }
+function ensureCompressionSession() {
+    if (activeBatchPromise) return;
+    currentAbortController = new AbortController();
+    activeBatchPromise = new Promise((resolve) => { resolveActiveBatch = resolve; });
+    setBatchRunningUI(true);
+}
+
+function finishCompressionSession() {
+    if (!activeBatchPromise || compressionQueue.length > 0 || runningCompressionTasks.size > 0) return;
+    const resolve = resolveActiveBatch;
+    currentAbortController = null;
+    activeBatchPromise = null;
+    resolveActiveBatch = null;
+    compressionCancelling = false;
+    setBatchRunningUI(false);
+    updateStartButtonState();
+    resolve?.();
+}
+
+function pumpCompressionQueue() {
+    if (!activeBatchPromise) return;
+    if (currentAbortController.signal.aborted) {
+        finishCompressionSession();
+        return;
     }
 
-    const workerCount = Math.max(1, Math.min(settings.concurrency, items.length));
-    await Promise.all(Array.from({ length: workerCount }, worker));
+    while (compressionQueue.length > 0 && runningCompressionTasks.size < schedulerConcurrency) {
+        const { item, settings } = compressionQueue.shift();
+        queuedCompressionItemIds.delete(item.id);
+
+        let taskPromise;
+        taskPromise = compressOneItem(item, settings).finally(() => {
+            if (runningCompressionTasks.get(item.id) === taskPromise) runningCompressionTasks.delete(item.id);
+            pumpCompressionQueue();
+            updateStartButtonState();
+        });
+        runningCompressionTasks.set(item.id, taskPromise);
+    }
+
+    updateStartButtonState();
+    finishCompressionSession();
+}
+
+function clearQueuedCompressionTasks() {
+    for (const { item } of compressionQueue) setItemStatus(item.id, '已取消', 'error');
+    compressionQueue = [];
+    queuedCompressionItemIds.clear();
 }
 
 function cancelBatch() {
     if (!currentAbortController) return;
     document.getElementById('cancel-button').disabled = true;
-    log('使用者已取消，正在中斷目前的 ffmpeg 工作...');
+    compressionCancelling = true;
+    clearQueuedCompressionTasks();
+    log('使用者已取消，正在清空佇列並中斷目前的 ffmpeg 工作...');
     currentAbortController.abort();
+    updateStartButtonState();
+    finishCompressionSession();
 }
 
 // Aborts any in-flight job and waits for it to actually stop, so nothing
 // keeps running after the window closes.
 async function forceStopAllWork() {
+    const batchPromise = activeBatchPromise;
     if (currentAbortController && !currentAbortController.signal.aborted) {
+        compressionCancelling = true;
+        clearQueuedCompressionTasks();
         currentAbortController.abort();
+        finishCompressionSession();
     }
     if (currentEstimateAbortController && !currentEstimateAbortController.signal.aborted) {
         currentEstimateAbortController.abort();
     }
     await Promise.all([
-        activeBatchPromise?.catch(() => {}),
+        batchPromise?.catch(() => {}),
         activeEstimatePromise?.catch(() => {}),
     ]);
     await Promise.all(Array.from(activeSavePromises.values(), (promise) => promise.catch(() => {})));
