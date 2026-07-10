@@ -507,14 +507,33 @@ function handlePreviewSeekInput() {
     seekPreviewTo(start + fraction * duration);
 }
 
+// Sample mode only: previewVideoOriginal is still the *full* original file
+// (never clipped), so left alone it would keep playing straight past the
+// sampled slice while previewVideoResult -- a real 6s file -- hits its own
+// end and stops, and the two visibly diverge. Jumps both back to the start
+// of the window and keeps playing if they were, so the comparison loops
+// instead of drifting apart. Triggered by whichever fires first: the result
+// clip's natural 'ended' event (precise), or the timeupdate check below
+// (safety net, in case 'ended' is ever missed).
+function loopSamplePreview() {
+    const wasPlaying = !previewVideoOriginal.paused;
+    seekPreviewTo(currentSample.start);
+    if (wasPlaying) {
+        previewVideoOriginal.play().catch(() => {});
+        previewVideoResult.play().catch(() => {});
+    }
+}
+
 // Drives the seek bar/time text from the original's natural playback (the
 // "primary" video), and nudges the result back in line if it's drifted more
 // than ~0.3s (different codecs can drift a few frames apart over a long
 // clip -- this is a light periodic correction, not a hard lock every frame).
-// In sample mode, once playback runs past the sampled slice the result clip
-// naturally hits its own end and stops -- the clamp below just keeps it
-// pinned at that boundary frame instead of trying to seek it out of range.
 function handlePreviewTimeUpdate() {
+    if (previewMode === 'sample' && currentSample
+        && previewVideoOriginal.currentTime >= currentSample.start + currentSample.duration) {
+        loopSamplePreview();
+    }
+
     const { start, duration } = currentPreviewWindow();
     const relativeTime = clamp(previewVideoOriginal.currentTime - start, 0, duration || 0);
 
@@ -529,6 +548,11 @@ function handlePreviewTimeUpdate() {
             previewVideoResult.currentTime = targetResultTime;
         }
     }
+}
+
+function handleSampleResultEnded() {
+    if (previewMode !== 'sample' || !currentSample) return;
+    loopSamplePreview();
 }
 
 // ---- sample-estimate comparison mode ----
@@ -1152,6 +1176,7 @@ eagle.onPluginCreate(async (plugin) => {
         if (previewResultAvailable) previewVideoResult.pause();
     });
     previewVideoOriginal.addEventListener('timeupdate', handlePreviewTimeUpdate);
+    previewVideoResult.addEventListener('ended', handleSampleResultEnded);
 
     const seekEl = document.getElementById('preview-seek');
     seekEl.addEventListener('mousedown', () => { previewSeeking = true; });
