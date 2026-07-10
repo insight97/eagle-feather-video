@@ -249,6 +249,18 @@ class FFmpegClient {
             args.push(...settings.customArgs.trim().split(/\s+/));
         }
 
+        // Moves the moov atom (the index of every sample) to the front of
+        // the file instead of ffmpeg's default of writing it at the end.
+        // Without this, a player has to jump to the end of a freshly-written
+        // local mp4 just to read its index before it can start playing --
+        // shows up as a visible startup delay, most noticeable for the
+        // size-estimate sample preview since that file is brand new every
+        // time. No-op cost for the real compression output, and irrelevant
+        // (skipped) for pass 1, which discards its output to /dev/null.
+        if (container === 'mp4' && pass !== 1) {
+            args.push('-movflags', '+faststart');
+        }
+
         if (pass === 1) {
             args.push('-an', '-f', 'null', require('os').platform() === 'win32' ? 'NUL' : '/dev/null');
         } else {
