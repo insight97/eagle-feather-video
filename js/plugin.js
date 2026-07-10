@@ -23,7 +23,10 @@ let previewVideoResult = null; // ditto
 let previewZoom = { scale: 1, tx: 0, ty: 0 }; // shared by both panes -- one zoom/pan state, not per-video
 let previewSeeking = false; // true while the user is dragging the shared seek bar, so timeupdate doesn't fight the drag
 let previewMode = 'normal'; // 'normal' | 'sample' -- see enterSamplePreview()/exitSamplePreview()
-let currentSample = null; // { itemId, path, start, duration } while a sample-estimate preview is loaded
+let currentSample = null; // { path, start, duration } while a sample-estimate preview is loaded
+let previewPlayRequestId = 0; // invalidates async ready/seek waits when playback is paused or reloaded
+let previewPlayPending = false;
+let sampleLoopInProgress = false;
 
 function fileUrlFor(localPath) {
     return require('url').pathToFileURL(localPath).href;
@@ -467,36 +470,87 @@ function setupPreviewDrag(viewport) {
 // ---- synced playback controls (one control bar drives both videos) ----
 
 function updatePreviewPlayPauseIcon() {
-    document.getElementById('preview-play-pause').textContent = previewVideoOriginal.paused ? '▶' : '⏸';
+    document.getElementById('preview-play-pause').textContent = previewVideoOriginal.paused && !previewPlayPending ? '▶' : '⏸';
 }
 
-// Calling .play() on both videos "at the same time" doesn't mean they
-// render their first frame at the same wall-clock time -- a freshly loaded
-// or just-seeked video can still need a moment to buffer, and .play() on it
-// just queues playback rather than blocking until ready. That gap is most
-// visible right after enterSamplePreview() sets a brand-new src (nothing
-// buffered yet) or right after seeking backward on loop (buffer momentarily
-// invalidated at the new position), which is exactly what showed up as the
-// result side visibly starting a beat behind the original. Waiting for
-// 'canplay' before starting both together closes that gap.
-function playPreviewInSync() {
-    const startBoth = () => {
-        previewVideoOriginal.play().catch(() => {});
-        if (previewResultAvailable) previewVideoResult.play().catch(() => {});
-    };
-    if (previewResultAvailable && previewVideoResult.readyState < previewVideoResult.HAVE_FUTURE_DATA) {
-        previewVideoResult.addEventListener('canplay', startBoth, { once: true });
-    } else {
-        startBoth();
+// A readyState check alone is insufficient after assigning currentTime:
+// Chromium can retain HAVE_FUTURE_DATA while an asynchronous seek is still
+// in progress. Starting then is what lets one side resume at the old time.
+function waitForPreviewVideoReady(video) {
+    if (!video.seeking && video.readyState >= video.HAVE_FUTURE_DATA) return Promise.resolve();
+
+    return new Promise((resolve, reject) => {
+        const cleanup = () => {
+            video.removeEventListener('canplay', checkReady);
+            video.removeEventListener('seeked', checkReady);
+            video.removeEventListener('error', onError);
+        };
+        const checkReady = () => {
+            if (video.seeking || video.readyState < video.HAVE_FUTURE_DATA) return;
+            cleanup();
+            resolve();
+        };
+        const onError = () => {
+            cleanup();
+            reject(video.error || new Error('影片無法播放'));
+        };
+        video.addEventListener('canplay', checkReady);
+        video.addEventListener('seeked', checkReady);
+        video.addEventListener('error', onError, { once: true });
+    });
+}
+
+function pausePreviewPlayback() {
+    previewPlayRequestId++;
+    previewPlayPending = false;
+    previewVideoOriginal.pause();
+    previewVideoResult.pause();
+    previewVideoOriginal.playbackRate = 1;
+    previewVideoResult.playbackRate = 1;
+    updatePreviewPlayPauseIcon();
+}
+
+async function playPreviewInSync() {
+    const videos = previewResultAvailable ? [previewVideoOriginal, previewVideoResult] : [previewVideoOriginal];
+    const requestId = ++previewPlayRequestId;
+    previewPlayPending = true;
+    updatePreviewPlayPauseIcon();
+
+    try {
+        await Promise.all(videos.map(waitForPreviewVideoReady));
+        if (requestId !== previewPlayRequestId) return;
+
+        // Chromium resolves play() once playback has actually started. Start
+        // the result first so a freshly encoded sample can never render late;
+        // the original follows immediately and remains the master clock.
+        if (previewResultAvailable) {
+            await previewVideoResult.play();
+            if (requestId !== previewPlayRequestId) {
+                previewVideoResult.pause();
+                return;
+            }
+        }
+        await previewVideoOriginal.play();
+    } catch (_) {
+        // A newer pause/play request or a source reload commonly rejects the
+        // old play promise. The next request owns the visible state.
+        if (requestId === previewPlayRequestId) {
+            previewVideoOriginal.pause();
+            previewVideoResult.pause();
+        }
+    } finally {
+        if (requestId === previewPlayRequestId) {
+            previewPlayPending = false;
+            updatePreviewPlayPauseIcon();
+        }
     }
 }
 
 function togglePreviewPlayPause() {
-    if (previewVideoOriginal.paused) {
-        playPreviewInSync();
+    if (previewPlayPending || !previewVideoOriginal.paused) {
+        pausePreviewPlayback();
     } else {
-        previewVideoOriginal.pause();
-        if (previewResultAvailable) previewVideoResult.pause();
+        playPreviewInSync();
     }
 }
 
@@ -511,6 +565,8 @@ function currentPreviewWindow() {
 }
 
 function seekPreviewTo(seconds) {
+    previewVideoOriginal.playbackRate = 1;
+    previewVideoResult.playbackRate = 1;
     previewVideoOriginal.currentTime = seconds;
     if (previewResultAvailable) {
         // In sample mode the result is a short clip of just that slice, on
@@ -529,30 +585,51 @@ function handlePreviewSeekInput() {
 
 // Sample mode only: previewVideoOriginal is still the *full* original file
 // (never clipped), so left alone it would keep playing straight past the
-// sampled slice while previewVideoResult -- a real 6s file -- hits its own
-// end and stops, and the two visibly diverge. Jumps both back to the start
-// of the window and keeps playing if they were, so the comparison loops
-// instead of drifting apart. Triggered by whichever fires first: the result
-// clip's natural 'ended' event (precise), or the timeupdate check below
-// (safety net, in case 'ended' is ever missed).
-function loopSamplePreview() {
-    const wasPlaying = !previewVideoOriginal.paused;
+// sampled slice while previewVideoResult -- the short sample clip -- hits
+// its own end and stops. Jumps both back to the start of the window and
+// keeps playing if they were. Both possible end signals share this guarded
+// path, so a result 'ended' event arriving beside the original's boundary
+// check cannot start a second overlapping seek/play cycle.
+async function loopSamplePreview() {
+    if (sampleLoopInProgress || previewMode !== 'sample' || !currentSample) return;
+    sampleLoopInProgress = true;
+    const wasPlaying = previewPlayPending || !previewVideoOriginal.paused;
+    // Pause *before* seeking, not while still playing: the original's own
+    // seek can be slow (its GOP is whatever the source file already has),
+    // and seeking a still-playing video races with the drift-correction rAF
+    // loop above -- it keeps reading previewVideoOriginal.currentTime every
+    // frame and, while that seek is still settling, was yanking the
+    // just-reset previewVideoResult back toward the *old* (near-the-end)
+    // position, hitting its 'ended' event again immediately and re-entering
+    // this function -- an infinite stutter loop, with the original never
+    // visibly landing back at the start because its seek kept getting
+    // raced. Pausing first also stops the rAF loop outright (see the 'pause'
+    // listener below), so nothing reads currentTime again until both videos
+    // are deliberately restarted together via playPreviewInSync().
+    pausePreviewPlayback();
     seekPreviewTo(currentSample.start);
-    if (wasPlaying) playPreviewInSync();
+    try {
+        if (wasPlaying) await playPreviewInSync();
+    } finally {
+        sampleLoopInProgress = false;
+    }
 }
 
 // Drives the seek bar/time text from the original's natural playback (the
-// "primary" video), and nudges the result back in line if it's drifted more
-// than ~0.3s (different codecs can drift a few frames apart over a long
-// clip -- this is a light periodic correction, not a hard lock every frame).
+// "primary" video), and nudges the result back in line if it's drifted --
+// different codecs decode at slightly different real-world speeds, so even
+// starting perfectly in sync they walk apart over a long clip.
 function handlePreviewTimeUpdate() {
-    if (previewMode === 'sample' && currentSample
-        && previewVideoOriginal.currentTime >= currentSample.start + currentSample.duration) {
-        loopSamplePreview();
-    }
-
     const { start, duration } = currentPreviewWindow();
     const relativeTime = clamp(previewVideoOriginal.currentTime - start, 0, duration || 0);
+
+    // The original is the master clock. Its sample boundary is the primary
+    // loop signal; the result's ended event below remains a fallback for
+    // small container-duration differences.
+    if (previewMode === 'sample' && duration > 0 && relativeTime >= duration) {
+        loopSamplePreview();
+        return;
+    }
 
     if (!previewSeeking && duration > 0) {
         document.getElementById('preview-seek').value = String(Math.round((relativeTime / duration) * 1000));
@@ -561,15 +638,46 @@ function handlePreviewTimeUpdate() {
 
     if (previewResultAvailable) {
         const targetResultTime = previewMode === 'sample' ? relativeTime : previewVideoOriginal.currentTime;
-        if (Math.abs(previewVideoResult.currentTime - targetResultTime) > 0.3) {
+        const drift = targetResultTime - previewVideoResult.currentTime;
+        if (!previewVideoResult.seeking && Math.abs(drift) > 0.5) {
             previewVideoResult.currentTime = targetResultTime;
+            previewVideoResult.playbackRate = 1;
+        } else if (!previewVideoResult.paused && !previewVideoResult.ended) {
+            // Small continuous corrections avoid the visible stutter caused
+            // by assigning currentTime every few frames.
+            previewVideoResult.playbackRate = Math.abs(drift) < 0.03
+                ? 1
+                : clamp(1 + drift * 0.2, 0.95, 1.05);
         }
     }
 }
 
-function handleSampleResultEnded() {
-    if (previewMode !== 'sample' || !currentSample) return;
-    loopSamplePreview();
+// 'timeupdate' only fires "at least" every 250ms per spec -- browsers often
+// space it out more than that in practice -- which leaves enough of a gap
+// for drift to become visible before handlePreviewTimeUpdate() gets to
+// correct it. While actually playing, this re-runs the same correction every
+// animation frame instead, so drift gets caught within a frame or two. The
+// 'timeupdate' listener stays wired too, since it's the only thing that
+// still fires (and needs to, for the seek bar/time text) while paused.
+let previewSyncFrameId = null;
+
+function previewSyncTick() {
+    if (previewSyncFrameId === null) return;
+    handlePreviewTimeUpdate();
+    // handlePreviewTimeUpdate() can pause for a sample loop. Do not revive
+    // the animation loop after stopPreviewSyncLoop() cleared its id.
+    if (previewSyncFrameId === null) return;
+    previewSyncFrameId = requestAnimationFrame(previewSyncTick);
+}
+
+function startPreviewSyncLoop() {
+    if (previewSyncFrameId !== null) return;
+    previewSyncFrameId = requestAnimationFrame(previewSyncTick);
+}
+
+function stopPreviewSyncLoop() {
+    if (previewSyncFrameId !== null) cancelAnimationFrame(previewSyncFrameId);
+    previewSyncFrameId = null;
 }
 
 // ---- sample-estimate comparison mode ----
@@ -603,8 +711,7 @@ function enterSamplePreview() {
     previewResultAvailable = true;
 
     resetPreviewZoom();
-    previewVideoOriginal.pause();
-    previewVideoResult.pause();
+    pausePreviewPlayback();
     seekPreviewTo(currentSample.start);
     updatePreviewPlayPauseIcon();
 }
@@ -642,8 +749,7 @@ function renderActivePreview() {
     const metaResult = document.getElementById('preview-meta-result');
 
     resetPreviewZoom();
-    previewVideoOriginal.pause();
-    previewVideoResult.pause();
+    pausePreviewPlayback();
 
     const item = selectedItems.find((it) => it.id === activeItemId);
     if (!item) {
@@ -1010,7 +1116,7 @@ async function estimateActiveItemSize() {
         }
 
         discardCurrentSample(); // replace whatever sample (if any) was already loaded
-        currentSample = { itemId: item.id, path: result.samplePath, start: result.sampleStart, duration: result.sampleDurationSec };
+        currentSample = { path: result.samplePath, start: result.sampleStart, duration: result.sampleDurationSec };
 
         const originalBytes = item.size;
         const savedPct = originalBytes > 0 ? (100 * (1 - result.estimatedBytes / originalBytes)).toFixed(1) : null;
@@ -1189,11 +1295,26 @@ eagle.onPluginCreate(async (plugin) => {
     document.getElementById('preview-play-pause').addEventListener('click', togglePreviewPlayPause);
     previewVideoOriginal.addEventListener('play', updatePreviewPlayPauseIcon);
     previewVideoOriginal.addEventListener('pause', updatePreviewPlayPauseIcon);
+    previewVideoOriginal.addEventListener('play', startPreviewSyncLoop);
+    previewVideoOriginal.addEventListener('pause', stopPreviewSyncLoop);
     previewVideoOriginal.addEventListener('ended', () => {
+        stopPreviewSyncLoop();
         if (previewResultAvailable) previewVideoResult.pause();
     });
-    previewVideoOriginal.addEventListener('timeupdate', handlePreviewTimeUpdate);
-    previewVideoResult.addEventListener('ended', handleSampleResultEnded);
+    // While playing, the rAF loop (startPreviewSyncLoop()) already calls
+    // handlePreviewTimeUpdate() every frame -- also running it from
+    // 'timeupdate' at the same time is redundant. 'timeupdate' still needs
+    // to drive it while *paused* though (the rAF loop only runs during
+    // playback), since that's the only thing that fires when the user
+    // scrubs the seek bar with the video stopped.
+    previewVideoOriginal.addEventListener('timeupdate', () => {
+        if (previewSyncFrameId === null) handlePreviewTimeUpdate();
+    });
+    // Fallback loop signal when the encoded clip is fractionally shorter
+    // than the requested sample window.
+    previewVideoResult.addEventListener('ended', () => {
+        if (previewMode === 'sample' && currentSample) loopSamplePreview();
+    });
 
     const seekEl = document.getElementById('preview-seek');
     seekEl.addEventListener('mousedown', () => { previewSeeking = true; });

@@ -201,6 +201,19 @@ class FFmpegClient {
             args.push('-preset', settings.preset || 'medium');
         }
 
+        // Without an explicit keyframe interval, encoders fall back to their
+        // own default GOP (x264's is 250 frames -- at typical frame rates
+        // that's 8-10s, and can exceed the *entire* length of a short sample
+        // clip, leaving just one keyframe at the very start). Seeking or
+        // scrubbing anywhere else in that GOP then means decoding forward
+        // from that single distant keyframe, which is exactly what showed up
+        // as the sample preview looking frozen for the first ~1s while
+        // paused-scrubbing, and a visible catch-up stutter right after
+        // pressing play. ~24 frames keeps a keyframe within roughly 0.5-1s at
+        // any common frame rate, so both playback start and scrubbing always
+        // have a nearby, cheap decode starting point.
+        args.push('-g', '24');
+
         if (settings.sizeMode === 'target-size') {
             const targetBitrateKbps = computeTargetVideoBitrateKbps(settings, durationSec);
             args.push('-b:v', `${targetBitrateKbps}k`);
