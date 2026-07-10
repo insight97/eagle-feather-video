@@ -149,16 +149,17 @@ class FFmpegClient {
         const videoStream = parseFfprobeStream(data.streams || [], 'video');
         const audioStream = parseFfprobeStream(data.streams || [], 'audio');
         const format = data.format || {};
+        const audioBitRate = parseInt(audioStream?.bit_rate || audioStream?.tags?.BPS || '0', 10) || 0;
 
-        // ponytail: fps/bitRate aren't displayed anywhere -- one-liners from
-        // the same JSON if a future preview line wants them. audioCodec *is*
-        // used, by buildArgs()'s "keep original audio" copy-vs-reencode check.
+        // audioCodec decides copy vs. re-encode; audioBitrateKbps keeps target-
+        // size calculations accurate when the original stream is copied.
         return {
             durationSec: parseFloat(format.duration || videoStream?.duration || '0') || 0,
             width: videoStream ? parseInt(videoStream.width, 10) : null,
             height: videoStream ? parseInt(videoStream.height, 10) : null,
             videoCodec: videoStream?.codec_name || null,
             audioCodec: audioStream?.codec_name || null,
+            audioBitrateKbps: audioBitRate > 0 ? Math.round(audioBitRate / 1000) : null,
             sizeBytes: parseInt(format.size || '0', 10) || null,
         };
     }
@@ -169,7 +170,7 @@ class FFmpegClient {
     // passLogPrefix is required when pass is set (two-pass target-size mode)
     // so the pass-1 log lands in a known, cleanable location instead of
     // ffmpeg's default of the process's cwd.
-    buildArgs(settings, { inputPath, outputPath, pass, durationSec, passLogPrefix, sourceAudioCodec }) {
+    buildArgs(settings, { inputPath, outputPath, pass, durationSec, passLogPrefix, sourceAudioCodec, sourceAudioBitrateKbps }) {
         const profile = FORMAT_PROFILES[settings.format];
         if (!profile) throw new Error(`Unknown format: ${settings.format}`);
         // NVENC only covers H.264/H.265 (profile.nvencCodec is null for VP9);
@@ -215,7 +216,9 @@ class FFmpegClient {
         args.push('-g', '24');
 
         if (settings.sizeMode === 'target-size') {
-            const targetBitrateKbps = computeTargetVideoBitrateKbps(settings, durationSec);
+            const targetBitrateKbps = computeTargetVideoBitrateKbps(settings, durationSec, {
+                container, sourceAudioCodec, sourceAudioBitrateKbps,
+            });
             args.push('-b:v', `${targetBitrateKbps}k`);
             if (pass) {
                 args.push('-pass', String(pass));
@@ -238,8 +241,9 @@ class FFmpegClient {
         if (targetHeight) {
             // Commas inside a filter's function args must be escaped (they'd
             // otherwise be read as the next filter argument). min(H,ih) keeps
-            // the video from being upscaled if it's already below the cap.
-            args.push('-vf', `scale=-2:min(${targetHeight}\\,ih)`);
+            // the video from being upscaled; trunc(.../2)*2 guarantees an even
+            // height for common 4:2:0 encoders.
+            args.push('-vf', `scale=-2:trunc(min(${targetHeight}\\,ih)/2)*2`);
         }
 
         // ---- audio ----
@@ -285,7 +289,7 @@ class FFmpegClient {
 
     // Runs one compression job end-to-end. onProgress receives { percent,
     // speed } updates. Pass an AbortSignal to allow cancelling mid-flight.
-    async compress({ inputPath, outputPath, settings, durationSec, sourceAudioCodec, onProgress, signal }) {
+    async compress({ inputPath, outputPath, settings, durationSec, sourceAudioCodec, sourceAudioBitrateKbps, onProgress, signal }) {
         const { ffmpeg } = await this.getPaths();
         const profile = FORMAT_PROFILES[settings.format];
         const useNvenc = settings.hwAccel === 'nvenc' && profile?.nvencCodec;
@@ -300,17 +304,17 @@ class FFmpegClient {
             const os = require('os');
             const passLogPrefix = path.join(os.tmpdir(), `eagle-compress-pass-${Date.now()}-${Math.random().toString(36).slice(2)}`);
             try {
-                await this._spawnFfmpeg(ffmpeg, this.buildArgs(settings, { inputPath, outputPath, pass: 1, durationSec, passLogPrefix, sourceAudioCodec }), {
+                await this._spawnFfmpeg(ffmpeg, this.buildArgs(settings, { inputPath, outputPath, pass: 1, durationSec, passLogPrefix, sourceAudioCodec, sourceAudioBitrateKbps }), {
                     durationSec, onProgress: (p) => onProgress?.({ ...p, percent: p.percent / 2 }), signal,
                 });
-                await this._spawnFfmpeg(ffmpeg, this.buildArgs(settings, { inputPath, outputPath, pass: 2, durationSec, passLogPrefix, sourceAudioCodec }), {
+                await this._spawnFfmpeg(ffmpeg, this.buildArgs(settings, { inputPath, outputPath, pass: 2, durationSec, passLogPrefix, sourceAudioCodec, sourceAudioBitrateKbps }), {
                     durationSec, onProgress: (p) => onProgress?.({ ...p, percent: 50 + p.percent / 2 }), signal,
                 });
             } finally {
                 this._cleanupPassLogs(passLogPrefix);
             }
         } else {
-            await this._spawnFfmpeg(ffmpeg, this.buildArgs(settings, { inputPath, outputPath, durationSec, sourceAudioCodec }), {
+            await this._spawnFfmpeg(ffmpeg, this.buildArgs(settings, { inputPath, outputPath, durationSec, sourceAudioCodec, sourceAudioBitrateKbps }), {
                 durationSec, onProgress, signal,
             });
         }
@@ -334,7 +338,7 @@ class FFmpegClient {
     // user actually compare the sample against the original, and owns
     // cleaning it up once that comparison is done (same temp-file lifecycle
     // as a real pending compression result).
-    async estimateOutputSize({ inputPath, settings, durationSec, sourceAudioCodec, sampleStart, signal }) {
+    async estimateOutputSize({ inputPath, settings, durationSec, sourceAudioCodec, sourceAudioBitrateKbps, sampleStart, signal }) {
         if (!durationSec || durationSec <= 0) throw new Error('durationSec is required to estimate output size');
         const { ffmpeg } = await this.getPaths();
         const profile = FORMAT_PROFILES[settings.format];
@@ -357,7 +361,9 @@ class FFmpegClient {
         // timestamp for some containers, making sample time 0 show a
         // different frame than original time resolvedStart. Keeping only a
         // two-second preroll avoids decoding a long video from its beginning.
-        const fullArgs = this.buildArgs(settings, { inputPath, outputPath: samplePath, durationSec, sourceAudioCodec });
+        const fullArgs = this.buildArgs(settings, {
+            inputPath, outputPath: samplePath, durationSec, sourceAudioCodec, sourceAudioBitrateKbps,
+        });
         const inputIndex = fullArgs.indexOf('-i');
         const accurateSeekSec = Math.min(2, resolvedStart);
         const fastSeekSec = resolvedStart - accurateSeekSec;
@@ -384,7 +390,7 @@ class FFmpegClient {
 
     _cleanupPassLogs(passLogPrefix) {
         const fs = require('fs');
-        for (const suffix of ['-0.log', '-0.log.mbtree']) {
+        for (const suffix of ['-0.log', '-0.log.mbtree', '-0.log.cutree']) {
             fs.unlink(`${passLogPrefix}${suffix}`, () => {});
         }
     }
@@ -480,11 +486,22 @@ function presetToNvenc(preset) {
     return NVENC_PRESET_BY_PRESET[preset] ?? 'p4';
 }
 
-function computeTargetVideoBitrateKbps(settings, durationSec) {
+function computeTargetVideoBitrateKbps(settings, durationSec, { container, sourceAudioCodec, sourceAudioBitrateKbps }) {
     if (!durationSec || durationSec <= 0) throw new Error('durationSec is required for target-size mode');
-    const audioKbps = settings.audioMode === 'remove' ? 0 : (settings.audioBitrateKbps || 128); // 128 matches the UI's default, not an independent guess
+    let audioKbps = 0;
+    if (settings.audioMode === 'bitrate') {
+        audioKbps = settings.audioBitrateKbps || 128;
+    } else if (settings.audioMode === 'keep' && sourceAudioCodec) {
+        audioKbps = canCopyAudio(sourceAudioCodec, container)
+            ? (sourceAudioBitrateKbps || 160)
+            : 160; // matches buildArgs()'s incompatible-codec re-encode fallback
+    }
     const totalKbps = (settings.targetSizeMB * 8192) / durationSec; // MB -> kilobits over duration
-    return Math.max(100, Math.round(totalKbps - audioKbps));
+    const videoKbps = Math.round(totalKbps - audioKbps);
+    if (videoKbps < 100) {
+        throw new Error('Target size is too small for the selected duration and audio settings');
+    }
+    return videoKbps;
 }
 
 if (typeof module !== 'undefined') module.exports = { FFmpegClient };

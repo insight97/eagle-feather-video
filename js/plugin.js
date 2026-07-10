@@ -11,6 +11,7 @@ let currentAbortController = null;
 let activeBatchPromise = null;
 let currentEstimateAbortController = null;
 let activeEstimatePromise = null;
+let activeSavePromises = new Map(); // itemId -> in-flight Eagle add/replace promise
 let pendingResults = new Map(); // itemId -> { item, path, srcMeta, outMeta }, awaiting a save/discard decision
 let savedPreviews = new Map(); // itemId -> { path, srcMeta, outMeta }, already saved but kept around so the preview can still show it
 let probeCache = new Map(); // itemId -> Promise<srcMeta>, memoized ffprobe of the *original* file
@@ -39,8 +40,14 @@ function clamp(value, min, max) {
     return Math.min(max, Math.max(min, value));
 }
 
-function deleteTempFile(path) {
-    require('fs').unlink(path, () => {}); // best-effort cleanup, ignore errors
+function deleteTempFile(path, attemptsLeft = 3) {
+    if (!path) return;
+    require('fs').unlink(path, (err) => {
+        if (!err || err.code === 'ENOENT' || attemptsLeft <= 1) return;
+        // Chromium can briefly retain a handle after a video src changes.
+        // Retry instead of permanently leaking a potentially large output.
+        setTimeout(() => deleteTempFile(path, attemptsLeft - 1), 250);
+    });
 }
 
 function getItemRow(itemId) {
@@ -177,7 +184,8 @@ function updateBatchActionsVisibility() {
 
     itemRows.forEach((li, id) => li.classList.toggle('bulk-selected', selectedForBulk.has(id)));
 
-    const actionableCount = Array.from(selectedForBulk).filter((id) => pendingResults.has(id)).length;
+    const actionableCount = Array.from(selectedForBulk)
+        .filter((id) => pendingResults.has(id) && !activeSavePromises.has(id)).length;
     document.getElementById('selected-count').textContent = actionableCount;
     setBatchButtonsDisabled(actionableCount === 0);
 
@@ -192,7 +200,8 @@ function updateBatchActionsVisibility() {
 // (no shared resource between them), so they run concurrently; 'discard' is
 // already synchronous local cleanup with nothing to await.
 async function applyBulkAction(mode) {
-    const itemIds = Array.from(selectedForBulk).filter((id) => pendingResults.has(id));
+    const itemIds = Array.from(selectedForBulk)
+        .filter((id) => pendingResults.has(id) && !activeSavePromises.has(id));
     setBatchButtonsDisabled(true);
     if (mode === 'discard') itemIds.forEach(handleDiscardClick);
     else await Promise.all(itemIds.map((id) => confirmSave(id, mode)));
@@ -269,19 +278,29 @@ function canStart() {
 }
 
 function updateStartButtonState() {
-    document.getElementById('start-button').disabled = !canStart();
+    document.getElementById('start-button').disabled = !canStart()
+        || !!currentAbortController || !!currentEstimateAbortController;
 }
 
 function buildItemRow(item) {
     const li = document.createElement('li');
     li.dataset.id = item.id;
-    li.innerHTML = `
-        <img class="thumb" src="${item.thumbnailURL}" />
-        <div class="item-info">
-            <div class="item-name">${item.name}.${item.ext}</div>
-            <div class="item-status">等待中</div>
-        </div>
-    `;
+
+    const thumbnail = document.createElement('img');
+    thumbnail.className = 'thumb';
+    thumbnail.src = item.thumbnailURL;
+    thumbnail.alt = '';
+
+    const info = document.createElement('div');
+    info.className = 'item-info';
+    const name = document.createElement('div');
+    name.className = 'item-name';
+    name.textContent = `${item.name}.${item.ext}`;
+    const status = document.createElement('div');
+    status.className = 'item-status';
+    status.textContent = '等待中';
+    info.append(name, status);
+    li.append(thumbnail, info);
     return li;
 }
 
@@ -856,6 +875,7 @@ function renderActivePreview() {
     resultPane.hidden = false; // stays visible even with no result yet, showing the "尚未壓縮" placeholder -- keeps the two-row layout stable
     controls.hidden = false;
     actions.hidden = !pending; // save/discard only make sense while still pending
+    setPreviewActionsDisabled(activeSavePromises.has(item.id));
     document.getElementById('preview-tag-result').textContent = '壓縮後'; // undo enterSamplePreview()'s relabel, if any
 
     title.textContent = `${item.name}.${item.ext}`;
@@ -983,39 +1003,64 @@ function showPreview(item, outputPath, { srcMeta, outMeta }) {
     if (item.id === activeItemId) renderActivePreview();
 }
 
-async function confirmSave(itemId, mode) {
+function setPreviewActionsDisabled(disabled) {
+    document.querySelectorAll('#preview-actions button').forEach((button) => { button.disabled = disabled; });
+}
+
+function confirmSave(itemId, mode) {
+    const existing = activeSavePromises.get(itemId);
+    if (existing) return existing;
+
     const pending = pendingResults.get(itemId);
-    if (!pending) return;
+    if (!pending) return Promise.resolve();
     const { item, path: outputPath, srcMeta, outMeta } = pending;
 
-    try {
-        setItemStatus(itemId, '存回 Eagle 中...');
-        if (mode === 'replace') {
-            await item.replaceFile(outputPath);
-        } else {
-            await eagle.item.addFromPath(outputPath, {
-                name: `${item.name} (compressed)`,
-                tags: item.tags || [],
-                annotation: item.annotation || '',
-            });
+    const operationPromise = Promise.resolve().then(async () => {
+        try {
+            setItemStatus(itemId, '存回 Eagle 中...');
+            if (mode === 'replace') {
+                const replaced = await item.replaceFile(outputPath);
+                if (replaced !== true) throw new Error('Eagle 未完成檔案覆蓋');
+            } else {
+                const addedItemId = await eagle.item.addFromPath(outputPath, {
+                    name: `${item.name} (compressed)`,
+                    tags: item.tags || [],
+                    folders: item.folders || [],
+                    annotation: item.annotation || '',
+                });
+                if (!addedItemId) throw new Error('Eagle 未建立新項目');
+            }
+
+            // A newer compression result must never be removed by an older
+            // save operation completing late.
+            if (pendingResults.get(itemId) !== pending) throw new Error('待存檔結果已變更');
+            pendingResults.delete(itemId);
+            // Keep the temp file around so the post-save preview remains
+            // available; forceStopAllWork() deletes it when the plugin closes.
+            savedPreviews.set(itemId, { path: outputPath, srcMeta, outMeta });
+            clearItemReadyState(itemId);
+            setItemStatus(itemId, '完成', 'done');
+            log(`完成: ${item.name}`);
+        } catch (err) {
+            setItemStatus(itemId, '存檔失敗', 'error');
+            log(`存檔失敗: ${item.name} - ${err.message}`);
         }
-        pendingResults.delete(itemId);
-        // Keep the temp file around (instead of deleting it) so the preview can
-        // keep showing the compressed version post-save; cleaned up later by
-        // clearAllTempPreviews() once this item is no longer relevant.
-        savedPreviews.set(itemId, { path: outputPath, srcMeta, outMeta });
-        clearItemReadyState(itemId);
-        setItemStatus(itemId, '完成', 'done');
-        log(`完成: ${item.name}`);
-    } catch (err) {
-        setItemStatus(itemId, '存檔失敗', 'error');
-        log(`存檔失敗: ${item.name} - ${err.message}`);
-    }
+    });
+    let savePromise;
+    savePromise = operationPromise.finally(() => {
+        if (activeSavePromises.get(itemId) === savePromise) activeSavePromises.delete(itemId);
+        updateBatchActionsVisibility();
+        if (itemId === activeItemId) renderActivePreview();
+    });
+
+    activeSavePromises.set(itemId, savePromise);
     updateBatchActionsVisibility();
-    if (itemId === activeItemId) renderActivePreview();
+    if (itemId === activeItemId) setPreviewActionsDisabled(true);
+    return savePromise;
 }
 
 function handleDiscardClick(itemId) {
+    if (activeSavePromises.has(itemId)) return;
     const pending = pendingResults.get(itemId);
     if (!pending) return;
     discardPendingResult(itemId);
@@ -1052,7 +1097,7 @@ function readSettingsSnapshot() {
         settings[key] = NUMERIC_SETTINGS_FIELDS.has(key) ? (parseFloat(raw) || null) : raw;
     }
     settings.audioBitrateKbps = settings.audioBitrateKbps || 128;
-    settings.concurrency = Math.max(1, Math.round(settings.concurrency || 1));
+    settings.concurrency = clamp(Math.round(settings.concurrency || 1), 1, 8);
     settings.sizeMode = document.querySelector('input[name="size-mode"]:checked').value;
     settings.hwAccel = document.getElementById('hwaccel-checkbox').checked ? 'nvenc' : 'none';
     return settings;
@@ -1104,7 +1149,8 @@ function updateCrfValueLabel() {
 // ---- batch run ----
 
 function setBatchRunningUI(running) {
-    document.getElementById('start-button').disabled = running || !canStart();
+    if (running) document.getElementById('start-button').disabled = true;
+    else updateStartButtonState();
     const cancelButton = document.getElementById('cancel-button');
     cancelButton.hidden = !running;
     cancelButton.disabled = false;
@@ -1115,12 +1161,17 @@ function setBatchRunningUI(running) {
 // check before touching ffmpeg, just report the failure differently (log
 // panel vs. the estimate result line).
 function validateSettingsOrGetError(settings) {
-    if (settings.sizeMode === 'target-size' && !settings.targetSizeMB) return '請先填寫目標檔案大小';
-    if (settings.resolution === 'custom' && !settings.customHeight) return '請先填寫自訂高度';
+    if (settings.sizeMode === 'target-size' && !(settings.targetSizeMB > 0)) return '請填寫大於 0 的目標檔案大小';
+    if (settings.resolution === 'custom'
+        && (!Number.isInteger(settings.customHeight) || settings.customHeight < 2 || settings.customHeight % 2 !== 0)) {
+        return '自訂高度必須是至少 2 的偶數整數';
+    }
+    if (settings.audioMode === 'bitrate' && !(settings.audioBitrateKbps >= 32)) return '音訊位元率至少需要 32 kbps';
     return null;
 }
 
 function startBatch() {
+    if (currentAbortController || currentEstimateAbortController) return;
     const settings = readSettingsSnapshot();
     const settingsError = validateSettingsOrGetError(settings);
     if (settingsError) {
@@ -1174,6 +1225,7 @@ async function estimateActiveItemSize() {
     button.disabled = true;
     resultEl.textContent = '取樣預估中...（擷取片段試壓）';
     currentEstimateAbortController = new AbortController();
+    updateStartButtonState();
     // Sample from wherever the user currently has the original scrubbed to
     // in the preview -- lets them pick the region to test, not just a fixed
     // percentage into the file.
@@ -1185,6 +1237,7 @@ async function estimateActiveItemSize() {
             settings,
             durationSec: srcMeta.durationSec,
             sourceAudioCodec: srcMeta.audioCodec,
+            sourceAudioBitrateKbps: srcMeta.audioBitrateKbps,
             sampleStart: sampleStartRequested,
             signal: currentEstimateAbortController.signal,
         });
@@ -1214,15 +1267,22 @@ async function estimateActiveItemSize() {
         // for the failure/abort/stale-selection paths that didn't reach it.
         if (previewMode !== 'sample') button.disabled = false;
         currentEstimateAbortController = null;
+        updateStartButtonState();
     }
 }
 
 async function compressOneItem(item, settings) {
     const os = require('os');
     const path = require('path');
+    let outPath = null;
+    let outputRetainedForPreview = false;
 
     if (currentAbortController.signal.aborted) {
         setItemStatus(item.id, '已取消', 'error');
+        return;
+    }
+    if (activeSavePromises.has(item.id)) {
+        setItemStatus(item.id, '正在存檔，略過重新壓縮');
         return;
     }
 
@@ -1231,7 +1291,7 @@ async function compressOneItem(item, settings) {
         setItemStatus(item.id, '分析中...');
         const srcMeta = await probeOriginal(item);
 
-        const outPath = path.join(os.tmpdir(), `eagle-compress-${Date.now()}-${item.id}.${FORMAT_PROFILES[settings.format].container}`);
+        outPath = path.join(os.tmpdir(), `eagle-compress-${Date.now()}-${item.id}.${FORMAT_PROFILES[settings.format].container}`);
 
         setItemStatus(item.id, '壓縮中 0%');
         await ffmpegClient.compress({
@@ -1240,12 +1300,14 @@ async function compressOneItem(item, settings) {
             settings,
             durationSec: srcMeta.durationSec,
             sourceAudioCodec: srcMeta.audioCodec,
+            sourceAudioBitrateKbps: srcMeta.audioBitrateKbps,
             signal: currentAbortController.signal,
             onProgress: ({ percent }) => setItemStatus(item.id, `壓縮中 ${percent.toFixed(0)}%`),
         });
 
         const outMeta = await ffmpegClient.probe(outPath);
         showPreview(item, outPath, { srcMeta: { ...srcMeta, sizeBytes: item.size }, outMeta });
+        outputRetainedForPreview = true;
         log(`壓縮完成，等待確認存檔: ${item.name}`);
     } catch (err) {
         if (err.cancelled) {
@@ -1255,6 +1317,8 @@ async function compressOneItem(item, settings) {
             setItemStatus(item.id, '失敗', 'error');
             log(`失敗: ${item.name} - ${err.message}`);
         }
+    } finally {
+        if (outPath && !outputRetainedForPreview) deleteTempFile(outPath);
     }
 }
 
@@ -1295,6 +1359,15 @@ async function forceStopAllWork() {
         activeBatchPromise?.catch(() => {}),
         activeEstimatePromise?.catch(() => {}),
     ]);
+    await Promise.all(Array.from(activeSavePromises.values(), (promise) => promise.catch(() => {})));
+
+    pausePreviewPlayback();
+    originalPreviewVideos().forEach((video) => {
+        video.removeAttribute('src');
+        video.load();
+    });
+    previewVideoResult.removeAttribute('src');
+    previewVideoResult.load();
     clearAllTempPreviews();
     discardCurrentSample();
 }
@@ -1437,7 +1510,8 @@ eagle.onPluginCreate(async (plugin) => {
     let readyToClose = false;
     window.onbeforeunload = (event) => {
         if (readyToClose) return; // second pass, after cleanup: let it close
-        if (!currentAbortController && !currentEstimateAbortController && !currentSample && pendingResults.size === 0) return; // nothing to clean up
+        if (!currentAbortController && !currentEstimateAbortController && !currentSample
+            && pendingResults.size === 0 && savedPreviews.size === 0 && activeSavePromises.size === 0) return; // nothing to clean up
 
         forceStopAllWork().finally(() => {
             readyToClose = true;
