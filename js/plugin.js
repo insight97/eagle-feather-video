@@ -1094,7 +1094,7 @@ function setupKeyboardShortcuts() {
 
 // ---- save / discard ----
 
-function showPreview(item, outputPath, { srcMeta, outMeta }) {
+function showPreview(item, outputPath, { srcMeta, outMeta, tagRules }) {
     // Re-running compression on an item that already has an unsaved or
     // already-saved result would otherwise leak the previous temp file when
     // this overwrites it.
@@ -1105,7 +1105,7 @@ function showPreview(item, outputPath, { srcMeta, outMeta }) {
         deleteTempFile(previousSaved.path);
         savedPreviews.delete(item.id);
     }
-    pendingResults.set(item.id, { item, path: outputPath, srcMeta, outMeta });
+    pendingResults.set(item.id, { item, path: outputPath, srcMeta, outMeta, tagRules });
 
     getItemRow(item.id)?.classList.add('ready');
 
@@ -1122,17 +1122,42 @@ function setPreviewActionsDisabled(disabled) {
     document.querySelectorAll('#preview-actions button').forEach((button) => { button.disabled = disabled; });
 }
 
+function parseTagList(value) {
+    return Array.from(new Set(String(value || '')
+        .split(/[,\n]/)
+        .map((tag) => tag.trim())
+        .filter(Boolean)));
+}
+
+function applyTagRules(tags, tagRules) {
+    const removeTags = new Set(tagRules?.remove || []);
+    const result = (tags || []).filter((tag) => !removeTags.has(tag));
+    const existingTags = new Set(result);
+    for (const tag of tagRules?.add || []) {
+        if (existingTags.has(tag)) continue;
+        result.push(tag);
+        existingTags.add(tag);
+    }
+    return result;
+}
+
+function tagsEqual(left, right) {
+    return left.length === right.length && left.every((tag, index) => tag === right[index]);
+}
+
 function confirmSave(itemId, mode) {
     const existing = activeSavePromises.get(itemId);
     if (existing) return existing;
 
     const pending = pendingResults.get(itemId);
     if (!pending) return Promise.resolve();
-    const { item, path: outputPath, srcMeta, outMeta } = pending;
+    const { item, path: outputPath, srcMeta, outMeta, tagRules } = pending;
 
     const operationPromise = Promise.resolve().then(async () => {
         try {
             setItemStatus(itemId, '存回 Eagle 中...');
+            const updatedTags = applyTagRules(item.tags, tagRules);
+            let tagUpdateError = null;
             if (mode === 'replace') {
                 if (itemId === activeItemId) {
                     releasePreviewMediaSources();
@@ -1145,10 +1170,21 @@ function confirmSave(itemId, mode) {
                 // may resolve undefined on success. Only an explicit false is
                 // a portable failure signal; rejected promises are caught too.
                 if (replaced === false) throw new Error('Eagle 未完成檔案覆蓋');
+                const originalTags = item.tags || [];
+                if (!tagsEqual(originalTags, updatedTags)) {
+                    item.tags = updatedTags;
+                    try {
+                        const saved = await item.save();
+                        if (saved === false) throw new Error('Eagle 未完成標籤更新');
+                    } catch (err) {
+                        item.tags = originalTags;
+                        tagUpdateError = err;
+                    }
+                }
             } else {
                 const addedItemId = await eagle.item.addFromPath(outputPath, {
                     name: `${item.name} (compressed)`,
-                    tags: item.tags || [],
+                    tags: updatedTags,
                     folders: item.folders || [],
                     annotation: item.annotation || '',
                 });
@@ -1163,8 +1199,13 @@ function confirmSave(itemId, mode) {
             // available; forceStopAllWork() deletes it when the plugin closes.
             savedPreviews.set(itemId, { path: outputPath, srcMeta, outMeta });
             clearItemReadyState(itemId);
-            setItemStatus(itemId, '完成', 'done');
-            log(`完成: ${item.name}`);
+            if (tagUpdateError) {
+                setItemStatus(itemId, '影片完成，標籤更新失敗', 'error');
+                log(`影片已存檔，但標籤更新失敗: ${item.name} - ${tagUpdateError.message}`);
+            } else {
+                setItemStatus(itemId, '完成', 'done');
+                log(`完成: ${item.name}`);
+            }
         } catch (err) {
             setItemStatus(itemId, '存檔失敗', 'error');
             log(`存檔失敗: ${item.name} - ${err.message}`);
@@ -1211,6 +1252,8 @@ const SETTINGS_FIELDS = [
     ['customHeight', 'custom-height-input'],
     ['audioBitrateKbps', 'audio-bitrate-input'],
     ['customArgs', 'custom-args-input'],
+    ['removeTags', 'remove-tags-input'],
+    ['addTags', 'add-tags-input'],
 ];
 const NUMERIC_SETTINGS_FIELDS = new Set(['crf', 'targetSizeMB', 'customHeight', 'audioBitrateKbps', 'concurrency']);
 
@@ -1224,6 +1267,10 @@ function readSettingsSnapshot() {
     settings.concurrency = clamp(Math.round(settings.concurrency || 1), 1, 8);
     settings.sizeMode = document.querySelector('input[name="size-mode"]:checked').value;
     settings.hwAccel = document.getElementById('hwaccel-checkbox').checked ? 'nvenc' : 'none';
+    settings.tagRules = {
+        remove: parseTagList(settings.removeTags),
+        add: parseTagList(settings.addTags),
+    };
     return settings;
 }
 
@@ -1447,7 +1494,11 @@ async function compressOneItem(item, settings, signal) {
             cancelled.cancelled = true;
             throw cancelled;
         }
-        showPreview(item, outPath, { srcMeta: { ...srcMeta, sizeBytes: item.size }, outMeta });
+        showPreview(item, outPath, {
+            srcMeta: { ...srcMeta, sizeBytes: item.size },
+            outMeta,
+            tagRules: settings.tagRules,
+        });
         outputRetainedForPreview = true;
         log(`壓縮完成，等待確認存檔: ${item.name}`);
     } catch (err) {
