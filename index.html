@@ -89,6 +89,11 @@
                     </select>
                 </div>
 
+                <div class="field" id="hwaccel-field">
+                    <label class="checkbox-label"><input type="checkbox" id="hwaccel-checkbox" /> 使用 NVIDIA 顯卡加速 (NVENC)</label>
+                    <p class="hint" id="hwaccel-status">偵測中...</p>
+                </div>
+
                 <div class="field">
                     <label for="crf-range">畫質 <span id="crf-value" class="field-value"></span></label>
                     <div class="range-row">
@@ -142,11 +147,6 @@
                             <label><input type="radio" name="size-mode" value="crf" checked /> 依畫質（CRF）</label>
                             <label><input type="radio" name="size-mode" value="target-size" /> 依目標檔案大小</label>
                         </div>
-                    </div>
-
-                    <div class="field" id="hwaccel-field">
-                        <label class="checkbox-label"><input type="checkbox" id="hwaccel-checkbox" /> 使用 NVIDIA 顯卡加速 (NVENC)</label>
-                        <p class="hint" id="hwaccel-status">偵測中...</p>
                     </div>
 
                     <div class="field">
