@@ -703,6 +703,7 @@ function startBatch() {
     }
     persistSettings();
 
+    log(`開始壓縮 ${selectedItems.length} 支影片`);
     currentAbortController = new AbortController();
     setBatchRunningUI(true);
 
@@ -724,6 +725,7 @@ async function runBatchLoop(settings) {
         }
 
         try {
+            log(`開始壓縮: ${item.name}`);
             setItemStatus(item.id, '分析中...');
             const srcMeta = await probeOriginal(item);
 
