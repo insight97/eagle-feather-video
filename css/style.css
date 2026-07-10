@@ -616,8 +616,9 @@ html, body {
     background: #3560b8;
 }
 
-#cancel-button {
-    flex: 1 0 100%;
+#cancel-button,
+#cancel-selected-button {
+    flex: 1 1 120px;
     padding: 10px 16px;
     border-radius: 6px;
     font-size: 14px;
@@ -627,12 +628,14 @@ html, body {
     color: #e57373;
 }
 
-#cancel-button:hover {
+#cancel-button:hover,
+#cancel-selected-button:hover {
     background: #a33;
     color: white;
 }
 
-#cancel-button:disabled {
+#cancel-button:disabled,
+#cancel-selected-button:disabled {
     opacity: 0.5;
     cursor: not-allowed;
 }

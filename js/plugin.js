@@ -12,7 +12,7 @@ let activeBatchPromise = null;
 let resolveActiveBatch = null;
 let compressionQueue = []; // [{ item, settings }], settings are snapshotted when enqueued
 let queuedCompressionItemIds = new Set();
-let runningCompressionTasks = new Map(); // itemId -> Promise
+let runningCompressionTasks = new Map(); // itemId -> { promise, controller }
 let schedulerConcurrency = 1;
 let compressionCancelling = false;
 let currentEstimateAbortController = null;
@@ -32,7 +32,7 @@ let previewVideoResult = null; // ditto
 let previewZoom = { scale: 1, tx: 0, ty: 0 }; // shared by both panes -- one zoom/pan state, not per-video
 let previewSeeking = false; // true while the user is dragging the shared seek bar, so timeupdate doesn't fight the drag
 let previewMode = 'normal'; // 'normal' | 'sample' -- see enterSamplePreview()/exitSamplePreview()
-let currentSample = null; // { path, start, duration } while a sample-estimate preview is loaded
+let currentSample = null; // { itemId, path, start, duration } while a sample-estimate preview is loaded
 let previewPlayRequestId = 0; // invalidates async ready/seek waits when playback is paused or reloaded
 let previewPlayPending = false;
 let sampleLoopInProgress = false;
@@ -290,11 +290,29 @@ function canCompressItem(item) {
         && !runningCompressionTasks.has(item.id);
 }
 
+function selectedItemIdsForAction() {
+    return selectedForBulk.size > 0
+        ? new Set(selectedForBulk)
+        : new Set(activeItemId ? [activeItemId] : []);
+}
+
+function updateCancelButtonsState() {
+    const selectedIds = selectedItemIdsForAction();
+    const hasSelectedTask = Array.from(selectedIds).some((id) => (
+        queuedCompressionItemIds.has(id) || (
+            runningCompressionTasks.has(id) && !runningCompressionTasks.get(id).controller.signal.aborted
+        )
+    ));
+    document.getElementById('cancel-selected-button').disabled = !hasSelectedTask || compressionCancelling;
+    document.getElementById('cancel-button').disabled = !activeBatchPromise || compressionCancelling;
+}
+
 function updateStartButtonState() {
     const idleAndReady = canStart();
     const activeItem = selectedItems.find((item) => item.id === activeItemId);
     document.getElementById('start-active-button').disabled = !idleAndReady || !canCompressItem(activeItem);
     document.getElementById('start-button').disabled = !idleAndReady || !selectedItems.some(canCompressItem);
+    updateCancelButtonsState();
 }
 
 function buildItemRow(item) {
@@ -984,12 +1002,66 @@ function isTypingTarget(el) {
     return el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA';
 }
 
+function removeSelectedItemsFromList() {
+    const requestedIds = selectedForBulk.size > 0
+        ? new Set(selectedForBulk)
+        : new Set(activeItemId ? [activeItemId] : []);
+    if (requestedIds.size === 0) return;
+
+    const blockedIds = new Set(Array.from(requestedIds).filter((id) => (
+        runningCompressionTasks.has(id) || activeSavePromises.has(id)
+    )));
+    const removableIds = new Set(Array.from(requestedIds).filter((id) => !blockedIds.has(id) && itemRows.has(id)));
+    if (removableIds.size === 0) {
+        log('選取的影片正在壓縮或存檔，請先取消壓縮或等待存檔完成');
+        return;
+    }
+
+    const activeIndex = selectedItems.findIndex((item) => item.id === activeItemId);
+    const removesActiveItem = removableIds.has(activeItemId);
+    if (removesActiveItem) {
+        currentEstimateAbortController?.abort();
+        if (previewMode === 'sample') resetSampleMode();
+        releasePreviewMediaSources();
+    }
+
+    compressionQueue = compressionQueue.filter(({ item }) => !removableIds.has(item.id));
+    for (const itemId of removableIds) {
+        queuedCompressionItemIds.delete(itemId);
+        discardPendingResult(itemId);
+        const saved = savedPreviews.get(itemId);
+        if (saved) deleteTempFile(saved.path);
+        savedPreviews.delete(itemId);
+        probeCache.delete(itemId);
+        selectedForBulk.delete(itemId);
+        getItemRow(itemId)?.remove();
+        itemRows.delete(itemId);
+    }
+    selectedItems = selectedItems.filter((item) => !removableIds.has(item.id));
+    if (selectionAnchorId && removableIds.has(selectionAnchorId)) selectionAnchorId = null;
+    document.getElementById('item-count').textContent = selectedItems.length;
+
+    if (removesActiveItem) {
+        activeItemId = null;
+        const nextItem = selectedItems[Math.min(Math.max(activeIndex, 0), selectedItems.length - 1)];
+        if (nextItem) selectItem(nextItem.id);
+        else renderActivePreview();
+    }
+
+    pumpCompressionQueue();
+    updateBatchActionsVisibility();
+    log(`已從清單移除 ${removableIds.size} 支影片（不會刪除 Eagle 原始檔）`);
+    if (blockedIds.size > 0) log(`另有 ${blockedIds.size} 支正在壓縮或存檔，未移除`);
+}
+
 function setupKeyboardShortcuts() {
     document.addEventListener('keydown', (event) => {
         if (isTypingTarget(event.target)) return;
 
         if (event.ctrlKey && event.code === 'Delete') {
             if (activeItemId) handleDiscardClick(activeItemId);
+        } else if (event.code === 'Delete') {
+            removeSelectedItemsFromList();
         } else if (event.ctrlKey && event.code === 'End') {
             if (activeItemId) confirmSave(activeItemId, 'replace');
         } else if (event.ctrlKey && event.code === 'Insert') {
@@ -1193,8 +1265,10 @@ function setBatchRunningUI(running) {
     startActiveButton.hidden = false;
     updateStartButtonState();
     const cancelButton = document.getElementById('cancel-button');
+    const cancelSelectedButton = document.getElementById('cancel-selected-button');
     cancelButton.hidden = !running;
-    cancelButton.disabled = false;
+    cancelSelectedButton.hidden = !running;
+    updateCancelButtonsState();
     document.getElementById('estimate-size-button').disabled = !!currentEstimateAbortController || previewMode === 'sample';
 }
 
@@ -1298,7 +1372,7 @@ async function estimateActiveItemSize() {
         }
 
         discardCurrentSample(); // replace whatever sample (if any) was already loaded
-        currentSample = { path: result.samplePath, start: result.sampleStart, duration: result.sampleDurationSec };
+        currentSample = { itemId: item.id, path: result.samplePath, start: result.sampleStart, duration: result.sampleDurationSec };
 
         const originalBytes = item.size;
         const savedPct = originalBytes > 0 ? (100 * (1 - result.estimatedBytes / originalBytes)).toFixed(1) : null;
@@ -1319,14 +1393,14 @@ async function estimateActiveItemSize() {
     }
 }
 
-async function compressOneItem(item, settings) {
+async function compressOneItem(item, settings, signal) {
     const os = require('os');
     const path = require('path');
     let outPath = null;
     let outputRetainedForPreview = false;
 
-    if (currentAbortController.signal.aborted) {
-        setItemStatus(item.id, '已取消', 'error');
+    if (signal.aborted) {
+        setItemStatus(item.id, '已取消，可調整參數後重新壓縮', 'error');
         return;
     }
     if (activeSavePromises.has(item.id)) {
@@ -1349,12 +1423,12 @@ async function compressOneItem(item, settings) {
             durationSec: srcMeta.durationSec,
             sourceAudioCodec: srcMeta.audioCodec,
             sourceAudioBitrateKbps: srcMeta.audioBitrateKbps,
-            signal: currentAbortController.signal,
+            signal,
             onProgress: ({ percent }) => setItemStatus(item.id, `壓縮中 ${percent.toFixed(0)}%`),
         });
 
         const outMeta = await ffmpegClient.probe(outPath);
-        if (currentAbortController.signal.aborted) {
+        if (signal.aborted) {
             const cancelled = new Error('Compression cancelled');
             cancelled.cancelled = true;
             throw cancelled;
@@ -1364,7 +1438,7 @@ async function compressOneItem(item, settings) {
         log(`壓縮完成，等待確認存檔: ${item.name}`);
     } catch (err) {
         if (err.cancelled) {
-            setItemStatus(item.id, '已取消', 'error');
+            setItemStatus(item.id, '已取消，可調整參數後重新壓縮', 'error');
             log(`已取消: ${item.name}`);
         } else {
             setItemStatus(item.id, '失敗', 'error');
@@ -1405,32 +1479,57 @@ function pumpCompressionQueue() {
         const { item, settings } = compressionQueue.shift();
         queuedCompressionItemIds.delete(item.id);
 
+        const controller = new AbortController();
         let taskPromise;
-        taskPromise = compressOneItem(item, settings).finally(() => {
-            if (runningCompressionTasks.get(item.id) === taskPromise) runningCompressionTasks.delete(item.id);
+        taskPromise = compressOneItem(item, settings, controller.signal).finally(() => {
+            if (runningCompressionTasks.get(item.id)?.promise === taskPromise) runningCompressionTasks.delete(item.id);
             pumpCompressionQueue();
             updateStartButtonState();
         });
-        runningCompressionTasks.set(item.id, taskPromise);
+        runningCompressionTasks.set(item.id, { promise: taskPromise, controller });
     }
 
     updateStartButtonState();
     finishCompressionSession();
 }
 
-function clearQueuedCompressionTasks() {
-    for (const { item } of compressionQueue) setItemStatus(item.id, '已取消', 'error');
-    compressionQueue = [];
-    queuedCompressionItemIds.clear();
+function cancelQueuedCompressionTasks(targetIds = null) {
+    let cancelledCount = 0;
+    compressionQueue = compressionQueue.filter((job) => {
+        if (targetIds && !targetIds.has(job.item.id)) return true;
+        queuedCompressionItemIds.delete(job.item.id);
+        setItemStatus(job.item.id, '已取消，可調整參數後重新壓縮', 'error');
+        cancelledCount++;
+        return false;
+    });
+    return cancelledCount;
+}
+
+function cancelSelectedCompression() {
+    if (!activeBatchPromise || compressionCancelling) return;
+    const targetIds = selectedItemIdsForAction();
+    let cancelledCount = cancelQueuedCompressionTasks(targetIds);
+    for (const itemId of targetIds) {
+        const running = runningCompressionTasks.get(itemId);
+        if (!running || running.controller.signal.aborted) continue;
+        running.controller.abort();
+        cancelledCount++;
+    }
+
+    if (cancelledCount > 0) log(`已取消選取的 ${cancelledCount} 支壓縮任務`);
+    else log('選取的影片目前沒有排隊或執行中的壓縮任務');
+    pumpCompressionQueue();
+    updateStartButtonState();
 }
 
 function cancelBatch() {
     if (!currentAbortController) return;
     document.getElementById('cancel-button').disabled = true;
     compressionCancelling = true;
-    clearQueuedCompressionTasks();
+    cancelQueuedCompressionTasks();
     log('使用者已取消，正在清空佇列並中斷目前的 ffmpeg 工作...');
     currentAbortController.abort();
+    for (const { controller } of runningCompressionTasks.values()) controller.abort();
     updateStartButtonState();
     finishCompressionSession();
 }
@@ -1441,8 +1540,9 @@ async function forceStopAllWork() {
     const batchPromise = activeBatchPromise;
     if (currentAbortController && !currentAbortController.signal.aborted) {
         compressionCancelling = true;
-        clearQueuedCompressionTasks();
+        cancelQueuedCompressionTasks();
         currentAbortController.abort();
+        for (const { controller } of runningCompressionTasks.values()) controller.abort();
         finishCompressionSession();
     }
     if (currentEstimateAbortController && !currentEstimateAbortController.signal.aborted) {
@@ -1500,6 +1600,7 @@ eagle.onPluginCreate(async (plugin) => {
     });
     document.getElementById('start-button').addEventListener('click', () => startBatch([...selectedItems], '全部影片'));
     document.getElementById('cancel-button').addEventListener('click', cancelBatch);
+    document.getElementById('cancel-selected-button').addEventListener('click', cancelSelectedCompression);
     document.getElementById('estimate-size-button').addEventListener('click', () => {
         activeEstimatePromise = estimateActiveItemSize().finally(() => { activeEstimatePromise = null; });
     });

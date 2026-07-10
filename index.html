@@ -20,7 +20,7 @@
                 <details id="selection-help">
                     <summary>操作說明</summary>
                     <p class="hint">點擊選取單支；Ctrl/Cmd+點擊可加選；Shift+點擊可選取範圍；也可在空白處拖曳框選。</p>
-                    <p class="hint">快捷鍵：←/→ 切換影片、Ctrl+Delete 捨棄、Ctrl+End 覆蓋、Ctrl+Insert 新增。</p>
+                    <p class="hint">快捷鍵：←/→ 切換影片、Delete 從清單移除、Ctrl+Delete 捨棄結果、Ctrl+End 覆蓋、Ctrl+Insert 新增。</p>
                     <p class="hint">中間預覽區並排顯示原始／壓縮後影片（可按右上角按鈕切換上下或左右比較），播放、暫停、拖曳進度條會同步；在預覽區滾動滑鼠滾輪可縮放，拖曳可平移，兩支影片同步縮放/平移。</p>
                     <p class="hint">外掛開啟時回 Eagle 再選其他影片、重新執行外掛，會把新選的影片加入下方清單，不會取代正在處理或還沒存檔的項目；壓縮途中可用「壓縮目前影片」或「壓縮全部」把新影片加入等待佇列。</p>
                 </details>
@@ -188,7 +188,8 @@
                 <div class="button-row">
                     <button id="start-active-button" disabled>壓縮目前影片</button>
                     <button id="start-button" disabled>壓縮全部</button>
-                    <button id="cancel-button" hidden>取消</button>
+                    <button id="cancel-selected-button" hidden>取消選取</button>
+                    <button id="cancel-button" hidden>全部取消</button>
                 </div>
 
                 <div id="log"></div>
