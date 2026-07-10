@@ -432,7 +432,7 @@ function metaLine(meta) {
 function applyPreviewLayout(layout) {
     const viewport = document.getElementById('preview-viewport');
     viewport.classList.toggle('layout-row', layout === 'row');
-    document.getElementById('preview-layout-toggle').textContent = layout === 'row' ? '⬌ 左右比較' : '⬍ 上下比較';
+    document.getElementById('preview-layout-toggle').textContent = layout === 'row' ? '⬍ 上下比較' : '⬌ 左右比較';
     localStorage.setItem(STORAGE_KEY_PREVIEW_LAYOUT, layout);
 }
 
