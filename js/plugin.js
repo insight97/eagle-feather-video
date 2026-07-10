@@ -843,7 +843,7 @@ function enterSamplePreview() {
 function resetSampleMode() {
     previewMode = 'normal';
     document.getElementById('exit-sample-preview').hidden = true;
-    document.getElementById('estimate-size-button').disabled = !!activeBatchPromise;
+    document.getElementById('estimate-size-button').disabled = !!currentEstimateAbortController;
     discardCurrentSample();
 }
 
@@ -1026,7 +1026,10 @@ function showPreview(item, outputPath, { srcMeta, outMeta }) {
     setItemStatus(item.id, '預覽完成，請選擇存檔方式', 'preview');
     updateBatchActionsVisibility();
 
-    if (item.id === activeItemId) renderActivePreview();
+    // A full encode may finish while the user is comparing a sample in a
+    // separate FFmpeg process. Keep the sample visible; exiting sample mode
+    // will render the newly completed result from pendingResults.
+    if (item.id === activeItemId && previewMode !== 'sample') renderActivePreview();
 }
 
 function setPreviewActionsDisabled(disabled) {
@@ -1192,7 +1195,7 @@ function setBatchRunningUI(running) {
     const cancelButton = document.getElementById('cancel-button');
     cancelButton.hidden = !running;
     cancelButton.disabled = false;
-    document.getElementById('estimate-size-button').disabled = running || previewMode === 'sample';
+    document.getElementById('estimate-size-button').disabled = !!currentEstimateAbortController || previewMode === 'sample';
 }
 
 // Shared by startBatch and estimateActiveItemSize -- both need the same
@@ -1260,11 +1263,6 @@ async function estimateActiveItemSize() {
         resultEl.textContent = 'FFmpeg 尚未安裝';
         return;
     }
-    if (currentAbortController) {
-        resultEl.textContent = '壓縮進行中，請稍後再試';
-        return;
-    }
-
     const settings = readSettingsSnapshot();
     const settingsError = validateSettingsOrGetError(settings);
     if (settingsError) {
