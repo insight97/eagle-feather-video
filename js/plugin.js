@@ -1,6 +1,7 @@
 const STORAGE_KEY_LEFT_WIDTH = 'video-compressor:leftWidth';
 const STORAGE_KEY_RIGHT_WIDTH = 'video-compressor:rightWidth';
 const STORAGE_KEY_SETTINGS = 'video-compressor:settings';
+const STORAGE_KEY_PREVIEW_LAYOUT = 'video-compressor:previewLayout';
 
 const ffmpegClient = new FFmpegClient();
 
@@ -370,6 +371,20 @@ function metaLine(meta) {
     if (meta.videoCodec) parts.push(meta.videoCodec);
     if (Number.isFinite(meta.sizeBytes)) parts.push(formatBytes(meta.sizeBytes));
     return parts.join('　');
+}
+
+// ---- comparison layout (stacked top/bottom, or side by side) ----
+
+function applyPreviewLayout(layout) {
+    const viewport = document.getElementById('preview-viewport');
+    viewport.classList.toggle('layout-row', layout === 'row');
+    document.getElementById('preview-layout-toggle').textContent = layout === 'row' ? '⬌ 左右比較' : '⬍ 上下比較';
+    localStorage.setItem(STORAGE_KEY_PREVIEW_LAYOUT, layout);
+}
+
+function togglePreviewLayout() {
+    const isRow = document.getElementById('preview-viewport').classList.contains('layout-row');
+    applyPreviewLayout(isRow ? 'column' : 'row');
 }
 
 // ---- zoom / pan (one shared state, applied identically to both panes) ----
@@ -855,6 +870,8 @@ eagle.onPluginCreate(async (plugin) => {
     restoreSettings();
     updateCrfValueLabel();
     updateConditionalFieldVisibility();
+    applyPreviewLayout(localStorage.getItem(STORAGE_KEY_PREVIEW_LAYOUT) || 'column');
+    document.getElementById('preview-layout-toggle').addEventListener('click', togglePreviewLayout);
 
     document.getElementById('install-ffmpeg').addEventListener('click', async () => {
         document.getElementById('install-ffmpeg').disabled = true;

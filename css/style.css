@@ -28,12 +28,13 @@ html, body {
     flex: 0 0 auto;
 }
 
-/* Shared "secondary button" look for ffmpeg-bar, the preview play/pause
-   button, and the preview save/discard row -- one base + per-context
-   padding/font-size. */
+/* Shared "secondary button" look for ffmpeg-bar, the preview layout toggle,
+   the preview play/pause button, and the preview save/discard row -- one
+   base + per-context padding/font-size. */
 #ffmpeg-bar button,
 .item-actions button,
-#preview-controls button {
+#preview-controls button,
+#preview-layout-toggle {
     background: #3a3a3a;
     border: 1px solid #4a4a4a;
     color: #ddd;
@@ -43,7 +44,8 @@ html, body {
 
 #ffmpeg-bar button:hover,
 .item-actions button:hover,
-#preview-controls button:hover {
+#preview-controls button:hover,
+#preview-layout-toggle:hover {
     background: #454545;
 }
 
@@ -307,14 +309,25 @@ html, body {
     min-width: 0;
 }
 
+#preview-layout-toggle {
+    flex: 0 0 auto;
+    margin-left: auto;
+    padding: 4px 10px;
+    font-size: 11px;
+}
+
 #preview-viewport {
     flex: 1;
     min-height: 0;
     display: flex;
-    flex-direction: column;
+    flex-direction: column; /* default: original on top, result on bottom */
     background: #000;
     position: relative;
     cursor: grab;
+}
+
+#preview-viewport.layout-row {
+    flex-direction: row; /* original on left, result on right */
 }
 
 #preview-viewport.dragging {
@@ -331,11 +344,13 @@ html, body {
     font-size: 13px;
 }
 
-/* Two stacked, equal-height panes -- original on top, result on bottom,
-   sharing one zoom/pan transform and one play/seek control bar below. */
+/* Two equal panes -- original first, result second, sharing one zoom/pan
+   transform and one play/seek control bar below. The divider between them
+   runs along whichever edge is "between" the panes for the current layout. */
 .preview-pane {
     flex: 1;
     min-height: 0;
+    min-width: 0;
     overflow: hidden;
     display: flex;
     align-items: center;
@@ -346,6 +361,15 @@ html, body {
 
 .preview-pane:last-child {
     border-bottom: none;
+}
+
+#preview-viewport.layout-row .preview-pane {
+    border-bottom: none;
+    border-right: 1px solid #333;
+}
+
+#preview-viewport.layout-row .preview-pane:last-child {
+    border-right: none;
 }
 
 .preview-pane video {

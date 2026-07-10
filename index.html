@@ -21,7 +21,7 @@
                     <summary>操作說明</summary>
                     <p class="hint">點擊選取單支；Ctrl/Cmd+點擊可加選；Shift+點擊可選取範圍；也可在空白處拖曳框選。</p>
                     <p class="hint">快捷鍵：←/→ 切換影片、Ctrl+Delete 捨棄、Ctrl+End 覆蓋、Ctrl+Insert 新增。</p>
-                    <p class="hint">中間預覽區上下並排顯示原始／壓縮後影片，播放、暫停、拖曳進度條會同步；在預覽區滾動滑鼠滾輪可縮放，拖曳可平移，兩支影片同步縮放/平移。</p>
+                    <p class="hint">中間預覽區並排顯示原始／壓縮後影片（可按右上角按鈕切換上下或左右比較），播放、暫停、拖曳進度條會同步；在預覽區滾動滑鼠滾輪可縮放，拖曳可平移，兩支影片同步縮放/平移。</p>
                 </details>
                 <div id="batch-actions" hidden>
                     <button id="select-all-button">全選</button>
@@ -39,6 +39,7 @@
             <section id="middle-panel" class="panel">
                 <div id="preview-header">
                     <span id="preview-title">選擇左側影片以預覽</span>
+                    <button id="preview-layout-toggle" title="切換比較版面">⬍ 上下比較</button>
                 </div>
                 <div id="preview-viewport">
                     <div id="preview-empty-placeholder">尚未選取影片</div>
