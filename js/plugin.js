@@ -12,7 +12,7 @@ let activeBatchPromise = null;
 let pendingResults = new Map(); // itemId -> { item, path, srcMeta, outMeta }, awaiting a save/discard decision
 let savedPreviews = new Map(); // itemId -> { path, srcMeta, outMeta }, already saved but kept around so the preview can still show it
 let probeCache = new Map(); // itemId -> Promise<srcMeta>, memoized ffprobe of the *original* file
-let itemRows = new Map(); // itemId -> <li> element, rebuilt each renderItemList()
+let itemRows = new Map(); // itemId -> <li> element, grown via appendItemRows() as new items are queued
 let selectedForBulk = new Set(); // itemIds selected via click/ctrl+click/shift+click
 let selectionAnchorId = null; // last non-shift click, range base for shift+click
 let activeItemId = null;
@@ -262,38 +262,57 @@ function updateStartButtonState() {
     document.getElementById('start-button').disabled = !canStart();
 }
 
-function renderItemList() {
-    const list = document.getElementById('item-list');
-    list.innerHTML = '';
-    itemRows.clear();
-    selectedForBulk.clear();
-    selectionAnchorId = null;
-    document.getElementById('item-count').textContent = selectedItems.length;
+function buildItemRow(item) {
+    const li = document.createElement('li');
+    li.dataset.id = item.id;
+    li.innerHTML = `
+        <img class="thumb" src="${item.thumbnailURL}" />
+        <div class="item-info">
+            <div class="item-name">${item.name}.${item.ext}</div>
+            <div class="item-status">等待中</div>
+        </div>
+    `;
+    return li;
+}
 
+// Appends rows for newly-queued items only -- never rebuilds existing rows,
+// which would otherwise wipe their live status text ("壓縮中 45%") and
+// 'ready' class for anything already in progress or awaiting confirmation.
+function appendItemRows(items) {
     const fragment = document.createDocumentFragment();
-    for (const item of selectedItems) {
-        const li = document.createElement('li');
-        li.dataset.id = item.id;
-        li.innerHTML = `
-            <img class="thumb" src="${item.thumbnailURL}" />
-            <div class="item-info">
-                <div class="item-name">${item.name}.${item.ext}</div>
-                <div class="item-status">等待中</div>
-            </div>
-        `;
+    for (const item of items) {
+        const li = buildItemRow(item);
         fragment.appendChild(li);
         itemRows.set(item.id, li);
     }
-    list.appendChild(fragment);
+    document.getElementById('item-list').appendChild(fragment);
+    document.getElementById('item-count').textContent = selectedItems.length;
 }
 
+// Called on the initial open (selectedItems starts empty, so this simply
+// loads the current selection) and every time the user selects different
+// videos in Eagle and re-runs the plugin while it's already open (Eagle
+// fires onPluginRun again without recreating the window). Merges the fresh
+// selection into the existing queue instead of replacing it, so items
+// still compressing or awaiting a save/discard decision are never wiped out
+// from under the user -- this also makes the redundant onPluginCreate +
+// onPluginRun call on first open a harmless no-op the second time, since by
+// then every item is already present.
 async function loadSelectedItems() {
-    clearAllTempPreviews();
-    probeCache.clear();
-    selectedItems = await eagle.item.getSelected();
-    renderItemList();
-    selectItem(selectedItems.length > 0 ? selectedItems[0].id : null);
+    const freshlySelected = await eagle.item.getSelected();
+    const existingIds = new Set(selectedItems.map((it) => it.id));
+    const newItems = freshlySelected.filter((it) => !existingIds.has(it.id));
+    if (newItems.length === 0) return;
+
+    const hadItemsBefore = selectedItems.length > 0;
+    selectedItems.push(...newItems); // mutate in place -- an in-flight worker's `cursor < selectedItems.length` check picks these up automatically
+    appendItemRows(newItems);
+    if (!activeItemId) selectItem(newItems[0].id);
     updateStartButtonState();
+
+    log(hadItemsBefore
+        ? `已加入 ${newItems.length} 支影片到清單（共 ${selectedItems.length} 支）`
+        : `已載入 ${newItems.length} 支影片`);
 }
 
 // Lazily probes (and memoizes) the *original* file's media stats -- called
