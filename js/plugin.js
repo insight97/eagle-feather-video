@@ -227,6 +227,23 @@ async function checkFfmpeg() {
     updateStartButtonState();
 }
 
+// Runs the real (throwaway) NVENC test encode and reflects the result on the
+// checkbox -- disables + force-unchecks it when hardware encoding isn't
+// actually usable this session, rather than letting the user hit a
+// per-item ffmpeg failure only once they click start.
+async function detectAndApplyNvenc() {
+    const checkbox = document.getElementById('hwaccel-checkbox');
+    const status = document.getElementById('hwaccel-status');
+    status.textContent = '偵測 NVIDIA 顯卡加速中...';
+
+    const available = await ffmpegClient.detectNvenc();
+    checkbox.disabled = !available;
+    status.textContent = available
+        ? '偵測到可用的 NVENC 硬體編碼'
+        : '未偵測到可用的 NVENC，將使用 CPU 軟體編碼';
+    if (!available) checkbox.checked = false;
+}
+
 // True once at least one video is selected and FFmpeg is ready (covers both
 // "not installed yet" and "still checking" cases). Shared by the idle-state
 // button update and the running-state one below so there's one definition
@@ -614,6 +631,7 @@ function readSettingsSnapshot() {
     }
     settings.audioBitrateKbps = settings.audioBitrateKbps || 128;
     settings.sizeMode = document.querySelector('input[name="size-mode"]:checked').value;
+    settings.hwAccel = document.getElementById('hwaccel-checkbox').checked ? 'nvenc' : 'none';
     return settings;
 }
 
@@ -634,6 +652,10 @@ function restoreSettings() {
         const radio = document.querySelector(`input[name="size-mode"][value="${saved.sizeMode}"]`);
         if (radio) radio.checked = true;
     }
+    // Best-effort restore -- detectAndApplyNvenc() (called after this,
+    // during startup) forces this back off if NVENC isn't actually usable
+    // on this machine/session, regardless of what was saved last time.
+    if (saved.hwAccel === 'nvenc') document.getElementById('hwaccel-checkbox').checked = true;
 }
 
 function updateConditionalFieldVisibility() {
@@ -645,6 +667,11 @@ function updateConditionalFieldVisibility() {
 
     const audioMode = document.getElementById('audio-select').value;
     document.getElementById('audio-bitrate-field').hidden = audioMode !== 'bitrate';
+
+    // NVENC doesn't encode VP9 -- hide the option rather than let it silently
+    // no-op (buildArgs() already ignores it defensively for this format too).
+    const format = document.getElementById('format-select').value;
+    document.getElementById('hwaccel-field').hidden = format === 'webm-vp9';
 }
 
 function updateCrfValueLabel() {
@@ -758,6 +785,10 @@ eagle.onPluginCreate(async (plugin) => {
         } finally {
             document.getElementById('install-ffmpeg').disabled = false;
             await checkFfmpeg();
+            // Wasn't runnable at startup (that's why this button exists), so
+            // the initial NVENC probe was skipped -- run it now that a
+            // working ffmpeg binary might finally be in place.
+            if (ffmpegReady) await detectAndApplyNvenc();
         }
     });
 
@@ -767,6 +798,7 @@ eagle.onPluginCreate(async (plugin) => {
     document.querySelectorAll('input[name="size-mode"]').forEach((el) => el.addEventListener('change', updateConditionalFieldVisibility));
     document.getElementById('resolution-select').addEventListener('change', updateConditionalFieldVisibility);
     document.getElementById('audio-select').addEventListener('change', updateConditionalFieldVisibility);
+    document.getElementById('format-select').addEventListener('change', updateConditionalFieldVisibility);
 
     document.getElementById('item-list').addEventListener('click', (event) => {
         const li = event.target.closest('li');
@@ -841,6 +873,8 @@ eagle.onPluginCreate(async (plugin) => {
     // Independent: one reads the current Eagle selection, the other checks
     // the FFmpeg dependency plugin -- no reason to pay their latency serially.
     await Promise.all([loadSelectedItems(), checkFfmpeg()]);
+    // NVENC detection needs a working ffmpeg binary to test against.
+    if (ffmpegReady) await detectAndApplyNvenc();
 });
 
 eagle.onPluginRun(async () => {

@@ -7,10 +7,12 @@
 // takes (x264/x265 use -preset, libvpx-vp9 uses -cpu-used), and audio codec.
 // presetMode also drives the "-b:v 0" CRF quirk below since both are the
 // same underlying cause (this is the VP9 encoder, not x264/x265).
+// nvencCodec is the NVIDIA hardware-encoder equivalent, null where NVENC has
+// no equivalent (it does not encode VP9).
 const FORMAT_PROFILES = {
-    'mp4-h264': { container: 'mp4', videoCodec: 'libx264', presetMode: 'x264', audioCodec: 'aac' },
-    'mp4-h265': { container: 'mp4', videoCodec: 'libx265', presetMode: 'x264', audioCodec: 'aac' },
-    'webm-vp9': { container: 'webm', videoCodec: 'libvpx-vp9', presetMode: 'vp9', audioCodec: 'libopus' },
+    'mp4-h264': { container: 'mp4', videoCodec: 'libx264', presetMode: 'x264', audioCodec: 'aac', nvencCodec: 'h264_nvenc' },
+    'mp4-h265': { container: 'mp4', videoCodec: 'libx265', presetMode: 'x264', audioCodec: 'aac', nvencCodec: 'hevc_nvenc' },
+    'webm-vp9': { container: 'webm', videoCodec: 'libvpx-vp9', presetMode: 'vp9', audioCodec: 'libopus', nvencCodec: null },
 };
 
 // Resolution cap presets -> target longest-edge-independent height, applied
@@ -78,6 +80,27 @@ class FFmpegClient {
         return this._paths;
     }
 
+    // Whether NVENC (NVIDIA hardware encoding) actually works, not just
+    // whether ffmpeg was compiled with it -- `-encoders` lists h264_nvenc
+    // regardless of whether a compatible GPU/driver is present, so the only
+    // reliable check is a real (tiny, throwaway) encode attempt. Cached for
+    // the life of this client since the answer can't change mid-session.
+    async detectNvenc() {
+        if (this._nvencAvailable === undefined) {
+            try {
+                const { ffmpeg } = await this.getPaths();
+                await this._run(ffmpeg, [
+                    '-hide_banner', '-f', 'lavfi', '-i', 'color=black:s=64x64:d=0.1',
+                    '-frames:v', '1', '-c:v', 'h264_nvenc', '-f', 'null', '-',
+                ]);
+                this._nvencAvailable = true;
+            } catch (err) {
+                this._nvencAvailable = false;
+            }
+        }
+        return this._nvencAvailable;
+    }
+
     // Probes a media file with ffprobe, returning normalized stats used both
     // for the preview metadata line and for progress-percentage math.
     async probe(filePath) {
@@ -122,7 +145,12 @@ class FFmpegClient {
     buildArgs(settings, { inputPath, outputPath, pass, durationSec, passLogPrefix }) {
         const profile = FORMAT_PROFILES[settings.format];
         if (!profile) throw new Error(`Unknown format: ${settings.format}`);
-        const { videoCodec, presetMode, audioCodec } = profile;
+        // NVENC only covers H.264/H.265 (profile.nvencCodec is null for VP9);
+        // silently falls back to the software codec rather than erroring, so
+        // a stale "nvenc" setting left over from switching format is harmless.
+        const useNvenc = settings.hwAccel === 'nvenc' && profile.nvencCodec;
+        const videoCodec = useNvenc ? profile.nvencCodec : profile.videoCodec;
+        const { presetMode, audioCodec } = profile;
 
         // -progress writes machine-readable key=value blocks to stdout;
         // -nostats suppresses ffmpeg's normal human-readable progress line so
@@ -134,9 +162,12 @@ class FFmpegClient {
 
         // -preset is an x264/x265-only option; libvpx-vp9 has no equivalent
         // flag and would error out on it ("Unrecognized option"). VP9's
-        // nearest knob is -cpu-used (0=slowest/best .. 5=fastest/worst), so
-        // the shared preset dropdown is translated for that codec instead.
-        if (presetMode === 'vp9') {
+        // nearest knob is -cpu-used (0=slowest/best .. 5=fastest/worst), NVENC's
+        // is p1(fastest)-p7(slowest) -- the shared preset dropdown is
+        // translated per-encoder-family instead of exposing three dropdowns.
+        if (useNvenc) {
+            args.push('-preset', presetToNvenc(settings.preset));
+        } else if (presetMode === 'vp9') {
             args.push('-cpu-used', String(presetToVp9CpuUsed(settings.preset)));
             args.push('-deadline', 'good');
         } else {
@@ -150,6 +181,10 @@ class FFmpegClient {
                 args.push('-pass', String(pass));
                 if (passLogPrefix) args.push('-passlogfile', passLogPrefix);
             }
+        } else if (useNvenc) {
+            // NVENC's constant-quality mode: -rc vbr with -cq set (and no
+            // -b:v cap) targets a quality level the way -crf does for x264/x265.
+            args.push('-rc', 'vbr', '-cq', String(settings.crf));
         } else {
             args.push('-crf', String(settings.crf));
             // VP9 only honors -crf as a true constant-quality target when
@@ -197,7 +232,13 @@ class FFmpegClient {
     // speed } updates. Pass an AbortSignal to allow cancelling mid-flight.
     async compress({ inputPath, outputPath, settings, durationSec, onProgress, signal }) {
         const { ffmpeg } = await this.getPaths();
-        const twoPass = settings.sizeMode === 'target-size';
+        const profile = FORMAT_PROFILES[settings.format];
+        const useNvenc = settings.hwAccel === 'nvenc' && profile?.nvencCodec;
+        // ponytail: NVENC's single-pass bitrate control is accurate enough
+        // for casual size targeting; skip x264/x265's two-pass log-file
+        // dance (add back if users report the size target is consistently
+        // off with hardware encoding).
+        const twoPass = settings.sizeMode === 'target-size' && !useNvenc;
 
         if (twoPass) {
             const path = require('path');
@@ -279,10 +320,11 @@ class FFmpegClient {
         });
     }
 
-    // Thin wrapper for ffprobe (no progress reporting needed, output is
-    // small) -- execFile already does spawn + buffer + exit-code handling.
-    // maxBuffer raised from Node's 1MB default since ffprobe's JSON can
-    // exceed that for files with many streams/chapters.
+    // Thin wrapper for short-lived, low-output child processes (ffprobe,
+    // the NVENC capability probe) that don't need progress reporting --
+    // execFile already does spawn + buffer + exit-code handling. maxBuffer
+    // raised from Node's 1MB default since ffprobe's JSON can exceed that
+    // for files with many streams/chapters.
     _run(binPath, args) {
         const execFile = require('util').promisify(require('child_process').execFile);
         return execFile(binPath, args, { maxBuffer: 20 * 1024 * 1024 });
@@ -300,6 +342,21 @@ const VP9_CPU_USED_BY_PRESET = {
 
 function presetToVp9CpuUsed(preset) {
     return VP9_CPU_USED_BY_PRESET[preset] ?? 2;
+}
+
+// Maps the shared preset dropdown onto NVENC's p1(fastest)-p7(slowest/best)
+// scale, a different naming/range than x264/x265's named presets.
+const NVENC_PRESET_BY_PRESET = {
+    ultrafast: 'p1', superfast: 'p1', veryfast: 'p2',
+    fast: 'p3',
+    medium: 'p4',
+    slow: 'p5',
+    slower: 'p6',
+    veryslow: 'p7',
+};
+
+function presetToNvenc(preset) {
+    return NVENC_PRESET_BY_PRESET[preset] ?? 'p4';
 }
 
 function computeTargetVideoBitrateKbps(settings, durationSec) {
