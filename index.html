@@ -40,7 +40,10 @@
             <section id="middle-panel" class="panel">
                 <div id="preview-header">
                     <span id="preview-title">選擇左側影片以預覽</span>
-                    <button id="preview-layout-toggle" title="切換比較版面">⬍ 上下比較</button>
+                    <div id="preview-header-actions">
+                        <button id="exit-sample-preview" hidden>✕ 結束試壓比對</button>
+                        <button id="preview-layout-toggle" title="切換比較版面">⬍ 上下比較</button>
+                    </div>
                 </div>
                 <div id="preview-viewport">
                     <div id="preview-empty-placeholder">尚未選取影片</div>
@@ -53,7 +56,7 @@
                     </div>
                     <div class="preview-pane" id="preview-pane-result" hidden>
                         <div class="preview-pane-caption">
-                            <span class="preview-pane-tag">壓縮後</span>
+                            <span class="preview-pane-tag" id="preview-tag-result">壓縮後</span>
                             <span id="preview-meta-result"></span>
                         </div>
                         <video id="preview-video-result"></video>
@@ -172,9 +175,9 @@
                 </details>
 
                 <div class="field">
-                    <button id="estimate-size-button" type="button">預估輸出大小（左側目前選取的影片）</button>
+                    <button id="estimate-size-button" type="button">預估輸出大小（從目前預覽播放位置取樣）</button>
                     <p class="hint" id="estimate-size-result"></p>
-                    <p class="hint">依片段試壓（擷取幾秒實際編碼一次）推算，不是單純數學估計；畫面內容變化大的影片實際結果可能有落差。</p>
+                    <p class="hint">先在中間預覽區把原始影片播放/拖曳到想測試的畫面，再按這個按鈕：會從該位置擷取 6 秒實際試壓，完成後直接在預覽區顯示試壓片段可比對畫質，按「結束試壓比對」可返回。依實際編碼推算，不是單純數學估計；畫面內容變化大的影片實際結果可能有落差。</p>
                 </div>
 
                 <p class="hint">壓縮完成後會先在中間並排預覽原始與壓縮後影片（同步播放，可滾輪縮放／拖曳平移），再決定要新增為獨立項目還是覆蓋原始檔案。</p>

@@ -29,12 +29,14 @@ html, body {
 }
 
 /* Shared "secondary button" look for ffmpeg-bar, the preview layout toggle,
-   the preview play/pause button, the preview save/discard row, and the
-   size-estimate button -- one base + per-context padding/font-size. */
+   the exit-sample-preview button, the preview play/pause button, the
+   preview save/discard row, and the size-estimate button -- one base +
+   per-context padding/font-size. */
 #ffmpeg-bar button,
 .item-actions button,
 #preview-controls button,
 #preview-layout-toggle,
+#exit-sample-preview,
 #estimate-size-button {
     background: #3a3a3a;
     border: 1px solid #4a4a4a;
@@ -47,8 +49,17 @@ html, body {
 .item-actions button:hover,
 #preview-controls button:hover,
 #preview-layout-toggle:hover,
+#exit-sample-preview:hover,
 #estimate-size-button:hover {
     background: #454545;
+}
+
+#exit-sample-preview {
+    flex: 0 0 auto;
+    padding: 4px 10px;
+    font-size: 11px;
+    color: #ffb74d;
+    border-color: #7a5a2a;
 }
 
 #estimate-size-button {
@@ -326,9 +337,15 @@ html, body {
     min-width: 0;
 }
 
+#preview-header-actions {
+    flex: 0 0 auto;
+    margin-left: auto; /* pushes this whole group to the right edge, regardless of which buttons inside are currently hidden */
+    display: flex;
+    gap: 8px;
+}
+
 #preview-layout-toggle {
     flex: 0 0 auto;
-    margin-left: auto;
     padding: 4px 10px;
     font-size: 11px;
 }

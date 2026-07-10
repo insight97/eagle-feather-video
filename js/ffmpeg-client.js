@@ -298,17 +298,28 @@ class FFmpegClient {
     // *something*, just a few seconds instead of the whole thing. Works for
     // target-size mode too (as a sanity-check encode), though there the
     // "estimate" is circular since the settings already target a size.
-    async estimateOutputSize({ inputPath, settings, durationSec, sourceAudioCodec, signal }) {
+    //
+    // sampleStart lets the caller pick where in the video to sample from
+    // (e.g. wherever the user has the preview scrubbed to); defaults to
+    // ~30% in, which tends to be more representative than the very start
+    // (often atypical: black frames, logos, static title cards).
+    //
+    // Returns the sample file's path along with the size estimate instead
+    // of deleting it -- the caller (the preview UI) can load it to let the
+    // user actually compare the sample against the original, and owns
+    // cleaning it up once that comparison is done (same temp-file lifecycle
+    // as a real pending compression result).
+    async estimateOutputSize({ inputPath, settings, durationSec, sourceAudioCodec, sampleStart, signal }) {
         if (!durationSec || durationSec <= 0) throw new Error('durationSec is required to estimate output size');
         const { ffmpeg } = await this.getPaths();
         const profile = FORMAT_PROFILES[settings.format];
         if (!profile) throw new Error(`Unknown format: ${settings.format}`);
 
         const sampleDurationSec = Math.min(6, durationSec);
-        // Sample from ~30% in rather than the very start, which is often
-        // atypical (black frames, logos, static title cards that compress
-        // unrealistically well and would skew the extrapolation).
-        const sampleStart = Math.max(0, Math.min(durationSec * 0.3, durationSec - sampleDurationSec));
+        const resolvedStart = Math.max(0, Math.min(
+            sampleStart != null ? sampleStart : durationSec * 0.3,
+            durationSec - sampleDurationSec,
+        ));
 
         const path = require('path');
         const os = require('os');
@@ -322,18 +333,21 @@ class FFmpegClient {
         const fullArgs = this.buildArgs(settings, { inputPath, outputPath: samplePath, durationSec, sourceAudioCodec });
         const inputIndex = fullArgs.indexOf('-i');
         const sampleArgs = [
-            ...fullArgs.slice(0, inputIndex), '-ss', String(sampleStart),
+            ...fullArgs.slice(0, inputIndex), '-ss', String(resolvedStart),
             ...fullArgs.slice(inputIndex, inputIndex + 2), '-t', String(sampleDurationSec),
             ...fullArgs.slice(inputIndex + 2),
         ];
 
         try {
             await this._spawnFfmpeg(ffmpeg, sampleArgs, { durationSec: sampleDurationSec, signal });
-            const sampleBytes = fs.statSync(samplePath).size;
-            return Math.round((sampleBytes / sampleDurationSec) * durationSec);
-        } finally {
-            fs.unlink(samplePath, () => {});
+        } catch (err) {
+            fs.unlink(samplePath, () => {}); // best-effort cleanup of a failed/partial sample
+            throw err;
         }
+
+        const sampleBytes = fs.statSync(samplePath).size;
+        const estimatedBytes = Math.round((sampleBytes / sampleDurationSec) * durationSec);
+        return { estimatedBytes, samplePath, sampleStart: resolvedStart, sampleDurationSec };
     }
 
     _cleanupPassLogs(passLogPrefix) {

@@ -22,6 +22,8 @@ let previewVideoOriginal = null; // cached in onPluginCreate; static element, ne
 let previewVideoResult = null; // ditto
 let previewZoom = { scale: 1, tx: 0, ty: 0 }; // shared by both panes -- one zoom/pan state, not per-video
 let previewSeeking = false; // true while the user is dragging the shared seek bar, so timeupdate doesn't fight the drag
+let previewMode = 'normal'; // 'normal' | 'sample' -- see enterSamplePreview()/exitSamplePreview()
+let currentSample = null; // { itemId, path, start, duration } while a sample-estimate preview is loaded
 
 function fileUrlFor(localPath) {
     return require('url').pathToFileURL(localPath).href;
@@ -478,35 +480,115 @@ function togglePreviewPlayPause() {
     }
 }
 
+// The seek bar/time display operate over this window of the *original*
+// video's timeline -- the whole thing in normal mode, or just the sampled
+// slice while comparing a size-estimate sample (see enterSamplePreview()).
+function currentPreviewWindow() {
+    if (previewMode === 'sample' && currentSample) {
+        return { start: currentSample.start, duration: currentSample.duration };
+    }
+    return { start: 0, duration: previewVideoOriginal.duration || 0 };
+}
+
 function seekPreviewTo(seconds) {
     previewVideoOriginal.currentTime = seconds;
-    if (previewResultAvailable) previewVideoResult.currentTime = seconds;
+    if (previewResultAvailable) {
+        // In sample mode the result is a short clip of just that slice, on
+        // its own 0-based timeline -- offset by the window's start instead
+        // of mirroring the original's absolute time.
+        previewVideoResult.currentTime = previewMode === 'sample' ? seconds - currentSample.start : seconds;
+    }
 }
 
 function handlePreviewSeekInput() {
-    const duration = previewVideoOriginal.duration || 0;
+    const { start, duration } = currentPreviewWindow();
     if (duration <= 0) return;
     const fraction = parseInt(document.getElementById('preview-seek').value, 10) / 1000;
-    seekPreviewTo(fraction * duration);
+    seekPreviewTo(start + fraction * duration);
 }
 
 // Drives the seek bar/time text from the original's natural playback (the
 // "primary" video), and nudges the result back in line if it's drifted more
 // than ~0.3s (different codecs can drift a few frames apart over a long
 // clip -- this is a light periodic correction, not a hard lock every frame).
+// In sample mode, once playback runs past the sampled slice the result clip
+// naturally hits its own end and stops -- the clamp below just keeps it
+// pinned at that boundary frame instead of trying to seek it out of range.
 function handlePreviewTimeUpdate() {
-    const duration = previewVideoOriginal.duration || 0;
-    if (!previewSeeking && duration > 0) {
-        document.getElementById('preview-seek').value = String(Math.round((previewVideoOriginal.currentTime / duration) * 1000));
-    }
-    document.getElementById('preview-time').textContent = `${formatDuration(previewVideoOriginal.currentTime)} / ${formatDuration(duration)}`;
+    const { start, duration } = currentPreviewWindow();
+    const relativeTime = clamp(previewVideoOriginal.currentTime - start, 0, duration || 0);
 
-    if (previewResultAvailable && Math.abs(previewVideoResult.currentTime - previewVideoOriginal.currentTime) > 0.3) {
-        previewVideoResult.currentTime = previewVideoOriginal.currentTime;
+    if (!previewSeeking && duration > 0) {
+        document.getElementById('preview-seek').value = String(Math.round((relativeTime / duration) * 1000));
+    }
+    document.getElementById('preview-time').textContent = `${formatDuration(relativeTime)} / ${formatDuration(duration)}`;
+
+    if (previewResultAvailable) {
+        const targetResultTime = previewMode === 'sample' ? relativeTime : previewVideoOriginal.currentTime;
+        if (Math.abs(previewVideoResult.currentTime - targetResultTime) > 0.3) {
+            previewVideoResult.currentTime = targetResultTime;
+        }
     }
 }
 
+// ---- sample-estimate comparison mode ----
+
+function discardCurrentSample() {
+    if (!currentSample) return;
+    deleteTempFile(currentSample.path);
+    currentSample = null;
+}
+
+// Swaps the result pane to show the just-encoded sample clip instead of a
+// real compression result, and constrains the seek bar to just that slice
+// (see currentPreviewWindow()). Not a "pending result" -- there's nothing
+// real to save, so the save/discard row stays hidden the whole time.
+function enterSamplePreview() {
+    if (!currentSample) return;
+    previewMode = 'sample';
+
+    const item = selectedItems.find((it) => it.id === activeItemId);
+    document.getElementById('preview-title').textContent = item ? `${item.name}.${item.ext}（試壓片段比對中）` : '';
+    document.getElementById('exit-sample-preview').hidden = false;
+    document.getElementById('estimate-size-button').disabled = true;
+    document.getElementById('preview-actions').hidden = true;
+    document.getElementById('preview-compare').hidden = true;
+    document.getElementById('preview-tag-result').textContent = '試壓片段';
+    document.getElementById('preview-meta-result').textContent = `試壓片段　${formatDuration(currentSample.duration)}`;
+
+    document.getElementById('preview-result-placeholder').hidden = true;
+    previewVideoResult.hidden = false;
+    previewVideoResult.src = fileUrlFor(currentSample.path);
+    previewResultAvailable = true;
+
+    resetPreviewZoom();
+    previewVideoOriginal.pause();
+    previewVideoResult.pause();
+    seekPreviewTo(currentSample.start);
+    updatePreviewPlayPauseIcon();
+}
+
+function resetSampleMode() {
+    previewMode = 'normal';
+    document.getElementById('exit-sample-preview').hidden = true;
+    document.getElementById('estimate-size-button').disabled = false;
+    discardCurrentSample();
+}
+
+// Returns to whatever the item's real state actually is (a pending/saved
+// result, or original-only) -- renderActivePreview() derives that fresh
+// rather than trying to restore a snapshot of "what it looked like before".
+function exitSamplePreview() {
+    if (previewMode !== 'sample') return;
+    resetSampleMode();
+    renderActivePreview();
+}
+
 function renderActivePreview() {
+    // Any other reason to re-render (item switch, a real result arriving,
+    // save/discard, etc.) invalidates whatever sample was being compared.
+    if (previewMode === 'sample') resetSampleMode();
+
     const title = document.getElementById('preview-title');
     const emptyPlaceholder = document.getElementById('preview-empty-placeholder');
     const originalPane = document.getElementById('preview-pane-original');
@@ -547,6 +629,7 @@ function renderActivePreview() {
     resultPane.hidden = false; // stays visible even with no result yet, showing the "尚未壓縮" placeholder -- keeps the two-row layout stable
     controls.hidden = false;
     actions.hidden = !pending; // save/discard only make sense while still pending
+    document.getElementById('preview-tag-result').textContent = '壓縮後'; // undo enterSamplePreview()'s relabel, if any
 
     title.textContent = `${item.name}.${item.ext}`;
     document.getElementById('preview-seek').value = '0';
@@ -863,24 +946,45 @@ async function estimateActiveItemSize() {
     button.disabled = true;
     resultEl.textContent = '取樣預估中...（擷取片段試壓）';
     currentEstimateAbortController = new AbortController();
+    // Sample from wherever the user currently has the original scrubbed to
+    // in the preview -- lets them pick the region to test, not just a fixed
+    // percentage into the file.
+    const sampleStartRequested = previewVideoOriginal.currentTime || 0;
     try {
         const srcMeta = await probeOriginal(item);
-        const estimatedBytes = await ffmpegClient.estimateOutputSize({
+        const result = await ffmpegClient.estimateOutputSize({
             inputPath: item.filePath,
             settings,
             durationSec: srcMeta.durationSec,
             sourceAudioCodec: srcMeta.audioCodec,
+            sampleStart: sampleStartRequested,
             signal: currentEstimateAbortController.signal,
         });
+
+        if (activeItemId !== item.id) {
+            // Selection moved on while this was running -- the sample no
+            // longer corresponds to what's on screen, so just discard it.
+            deleteTempFile(result.samplePath);
+            return;
+        }
+
+        discardCurrentSample(); // replace whatever sample (if any) was already loaded
+        currentSample = { itemId: item.id, path: result.samplePath, start: result.sampleStart, duration: result.sampleDurationSec };
+
         const originalBytes = item.size;
-        const savedPct = originalBytes > 0 ? (100 * (1 - estimatedBytes / originalBytes)).toFixed(1) : null;
+        const savedPct = originalBytes > 0 ? (100 * (1 - result.estimatedBytes / originalBytes)).toFixed(1) : null;
         resultEl.textContent = savedPct !== null
-            ? `預估輸出：約 ${formatBytes(estimatedBytes)}（原始 ${formatBytes(originalBytes)}，約省下 ${savedPct}%）`
-            : `預估輸出：約 ${formatBytes(estimatedBytes)}`;
+            ? `預估輸出：約 ${formatBytes(result.estimatedBytes)}（原始 ${formatBytes(originalBytes)}，約省下 ${savedPct}%）`
+            : `預估輸出：約 ${formatBytes(result.estimatedBytes)}`;
+
+        enterSamplePreview();
     } catch (err) {
         resultEl.textContent = err.cancelled ? '已取消' : `預估失敗：${err.message}`;
     } finally {
-        button.disabled = false;
+        // enterSamplePreview() disables this button on success (stays
+        // disabled until the user exits sample mode); only re-enable here
+        // for the failure/abort/stale-selection paths that didn't reach it.
+        if (previewMode !== 'sample') button.disabled = false;
         currentEstimateAbortController = null;
     }
 }
@@ -964,6 +1068,7 @@ async function forceStopAllWork() {
         activeEstimatePromise?.catch(() => {}),
     ]);
     clearAllTempPreviews();
+    discardCurrentSample();
 }
 
 eagle.onPluginCreate(async (plugin) => {
@@ -977,6 +1082,7 @@ eagle.onPluginCreate(async (plugin) => {
     updateConditionalFieldVisibility();
     applyPreviewLayout(localStorage.getItem(STORAGE_KEY_PREVIEW_LAYOUT) || 'column');
     document.getElementById('preview-layout-toggle').addEventListener('click', togglePreviewLayout);
+    document.getElementById('exit-sample-preview').addEventListener('click', exitSamplePreview);
 
     document.getElementById('install-ffmpeg').addEventListener('click', async () => {
         document.getElementById('install-ffmpeg').disabled = true;
@@ -1080,7 +1186,7 @@ eagle.onPluginCreate(async (plugin) => {
     let readyToClose = false;
     window.onbeforeunload = (event) => {
         if (readyToClose) return; // second pass, after cleanup: let it close
-        if (!currentAbortController && !currentEstimateAbortController && pendingResults.size === 0) return; // nothing to clean up
+        if (!currentAbortController && !currentEstimateAbortController && !currentSample && pendingResults.size === 0) return; // nothing to clean up
 
         forceStopAllWork().finally(() => {
             readyToClose = true;
