@@ -19,6 +19,8 @@ let selectedForBulk = new Set(); // itemIds selected via click/ctrl+click/shift+
 let selectionAnchorId = null; // last non-shift click, range base for shift+click
 let activeItemId = null;
 let previewVideoOriginal = null; // cached in onPluginCreate; static element, never recreated
+let previewVideoOriginalPrimary = null;
+let previewVideoOriginalBuffer = null; // pre-seeked sample-loop buffer; alternates with primary
 let previewVideoResult = null; // ditto
 let previewZoom = { scale: 1, tx: 0, ty: 0 }; // shared by both panes -- one zoom/pan state, not per-video
 let previewSeeking = false; // true while the user is dragging the shared seek bar, so timeupdate doesn't fight the drag
@@ -422,7 +424,8 @@ const PREVIEW_ZOOM_FACTOR = 1.35; // multiplicative step per wheel tick
 
 function applyPreviewZoom() {
     const transform = `translate(${previewZoom.tx}px, ${previewZoom.ty}px) scale(${previewZoom.scale})`;
-    previewVideoOriginal.style.transform = transform;
+    previewVideoOriginalPrimary.style.transform = transform;
+    previewVideoOriginalBuffer.style.transform = transform;
     previewVideoResult.style.transform = transform;
 }
 
@@ -523,13 +526,62 @@ function waitForPresentedVideoFrame(video) {
     });
 }
 
+function originalPreviewVideos() {
+    return [previewVideoOriginalPrimary, previewVideoOriginalBuffer].filter(Boolean);
+}
+
+function activateOriginalPreviewVideo(video) {
+    previewVideoOriginal = video;
+    originalPreviewVideos().forEach((candidate) => { candidate.hidden = candidate !== video; });
+    applyPreviewZoom();
+}
+
+function setVideoTime(video, seconds, tolerance = 0.001) {
+    if (Math.abs(video.currentTime - seconds) > tolerance) video.currentTime = seconds;
+}
+
+function primeSampleOriginal(video) {
+    if (!video || !currentSample) return;
+    const sample = currentSample;
+    video.pause();
+    video.playbackRate = 1;
+    const seekToSampleStart = () => {
+        if (currentSample === sample) setVideoTime(video, sample.start, 0.01);
+    };
+    if (video.readyState === video.HAVE_NOTHING) {
+        video.addEventListener('loadedmetadata', seekToSampleStart, { once: true });
+    } else {
+        seekToSampleStart();
+    }
+}
+
+function prepareOriginalLoopBuffer() {
+    const buffer = previewVideoOriginal === previewVideoOriginalPrimary
+        ? previewVideoOriginalBuffer
+        : previewVideoOriginalPrimary;
+    buffer.src = previewVideoOriginal.currentSrc || previewVideoOriginal.src;
+    primeSampleOriginal(buffer);
+}
+
+function activatePreparedOriginalBuffer() {
+    const previous = previewVideoOriginal;
+    const candidate = previous === previewVideoOriginalPrimary
+        ? previewVideoOriginalBuffer
+        : previewVideoOriginalPrimary;
+    const ready = candidate.readyState >= candidate.HAVE_FUTURE_DATA
+        && !candidate.seeking
+        && Math.abs(candidate.currentTime - currentSample.start) <= 0.1;
+    if (ready) activateOriginalPreviewVideo(candidate);
+    return previous;
+}
+
 function pausePreviewPlayback() {
     previewPlayRequestId++;
     previewPlayPending = false;
     cancelPendingFrameWait?.();
-    previewVideoOriginal.pause();
+    originalPreviewVideos().forEach((video) => video.pause());
     previewVideoResult.pause();
-    previewVideoOriginal.playbackRate = 1;
+    originalPreviewVideos().forEach((video) => { video.playbackRate = 1; });
     previewVideoResult.playbackRate = 1;
     updatePreviewPlayPauseIcon();
 }
@@ -591,12 +643,12 @@ function currentPreviewWindow() {
 function seekPreviewTo(seconds) {
     previewVideoOriginal.playbackRate = 1;
     previewVideoResult.playbackRate = 1;
-    previewVideoOriginal.currentTime = seconds;
+    setVideoTime(previewVideoOriginal, seconds);
     if (previewResultAvailable) {
         // In sample mode the result is a short clip of just that slice, on
         // its own 0-based timeline -- offset by the window's start instead
         // of mirroring the original's absolute time.
-        previewVideoResult.currentTime = previewMode === 'sample' ? seconds - currentSample.start : seconds;
+        setVideoTime(previewVideoResult, previewMode === 'sample' ? seconds - currentSample.start : seconds);
     }
 }
 
@@ -631,7 +683,9 @@ async function loopSamplePreview() {
     // listener below), so nothing reads currentTime again until both videos
     // are deliberately restarted together via playPreviewInSync().
     pausePreviewPlayback();
+    const previousOriginal = activatePreparedOriginalBuffer();
     seekPreviewTo(currentSample.start);
+    if (previousOriginal !== previewVideoOriginal) primeSampleOriginal(previousOriginal);
     try {
         if (wasPlaying) await playPreviewInSync();
     } finally {
@@ -737,6 +791,7 @@ function enterSamplePreview() {
     resetPreviewZoom();
     pausePreviewPlayback();
     seekPreviewTo(currentSample.start);
+    prepareOriginalLoopBuffer();
     updatePreviewPlayPauseIcon();
 }
 
@@ -772,6 +827,7 @@ function renderActivePreview() {
     const metaOriginal = document.getElementById('preview-meta-original');
     const metaResult = document.getElementById('preview-meta-result');
 
+    activateOriginalPreviewVideo(previewVideoOriginalPrimary);
     resetPreviewZoom();
     pausePreviewPlayback();
 
@@ -784,7 +840,7 @@ function renderActivePreview() {
         controls.hidden = true;
         compare.hidden = true;
         actions.hidden = true;
-        previewVideoOriginal.removeAttribute('src');
+        originalPreviewVideos().forEach((video) => video.removeAttribute('src'));
         previewVideoResult.removeAttribute('src');
         previewResultAvailable = false;
         return;
@@ -807,7 +863,8 @@ function renderActivePreview() {
     document.getElementById('preview-time').textContent = '0:00 / 0:00';
     updatePreviewPlayPauseIcon();
 
-    previewVideoOriginal.src = fileUrlFor(item.filePath);
+    previewVideoOriginalPrimary.src = fileUrlFor(item.filePath);
+    previewVideoOriginalBuffer.removeAttribute('src');
     metaOriginal.textContent = '讀取中...';
     probeOriginal(item).then((srcMeta) => {
         if (activeItemId !== requestedItemId) return; // selection moved on before this resolved
@@ -1245,7 +1302,9 @@ async function forceStopAllWork() {
 eagle.onPluginCreate(async (plugin) => {
     log(`外掛已載入 (${plugin.manifest.name} v${plugin.manifest.version})`);
 
-    previewVideoOriginal = document.getElementById('preview-video-original');
+    previewVideoOriginalPrimary = document.getElementById('preview-video-original');
+    previewVideoOriginalBuffer = document.getElementById('preview-video-original-buffer');
+    previewVideoOriginal = previewVideoOriginalPrimary;
     previewVideoResult = document.getElementById('preview-video-result');
     restorePanelWidths();
     restoreSettings();
@@ -1317,22 +1376,27 @@ eagle.onPluginCreate(async (plugin) => {
     });
 
     document.getElementById('preview-play-pause').addEventListener('click', togglePreviewPlayPause);
-    previewVideoOriginal.addEventListener('play', updatePreviewPlayPauseIcon);
-    previewVideoOriginal.addEventListener('pause', updatePreviewPlayPauseIcon);
-    previewVideoOriginal.addEventListener('play', startPreviewSyncLoop);
-    previewVideoOriginal.addEventListener('pause', stopPreviewSyncLoop);
-    previewVideoOriginal.addEventListener('ended', () => {
-        stopPreviewSyncLoop();
-        if (previewResultAvailable) previewVideoResult.pause();
-    });
-    // While playing, the rAF loop (startPreviewSyncLoop()) already calls
-    // handlePreviewTimeUpdate() every frame -- also running it from
-    // 'timeupdate' at the same time is redundant. 'timeupdate' still needs
-    // to drive it while *paused* though (the rAF loop only runs during
-    // playback), since that's the only thing that fires when the user
-    // scrubs the seek bar with the video stopped.
-    previewVideoOriginal.addEventListener('timeupdate', () => {
-        if (previewSyncFrameId === null) handlePreviewTimeUpdate();
+    originalPreviewVideos().forEach((video) => {
+        video.addEventListener('play', () => {
+            if (video !== previewVideoOriginal) return;
+            updatePreviewPlayPauseIcon();
+            startPreviewSyncLoop();
+        });
+        video.addEventListener('pause', () => {
+            if (video !== previewVideoOriginal) return;
+            updatePreviewPlayPauseIcon();
+            stopPreviewSyncLoop();
+        });
+        video.addEventListener('ended', () => {
+            if (video !== previewVideoOriginal) return;
+            stopPreviewSyncLoop();
+            if (previewResultAvailable) previewVideoResult.pause();
+        });
+        // The rAF sync loop owns updates during playback. timeupdate still
+        // handles paused scrubbing for whichever original buffer is visible.
+        video.addEventListener('timeupdate', () => {
+            if (video === previewVideoOriginal && previewSyncFrameId === null) handlePreviewTimeUpdate();
+        });
     });
     // Fallback loop signal when the encoded clip is fractionally shorter
     // than the requested sample window.
