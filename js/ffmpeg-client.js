@@ -20,6 +20,8 @@ const FORMAT_PROFILES = {
 // encoders require even dimensions).
 const RESOLUTION_HEIGHT = {
     original: null,
+    '2160p': 2160,
+    '1440p': 1440,
     '1080p': 1080,
     '720p': 720,
     '480p': 480,
