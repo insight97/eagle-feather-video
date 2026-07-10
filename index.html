@@ -21,6 +21,7 @@
                     <summary>操作說明</summary>
                     <p class="hint">點擊選取單支；Ctrl/Cmd+點擊可加選；Shift+點擊可選取範圍；也可在空白處拖曳框選。</p>
                     <p class="hint">快捷鍵：←/→ 切換影片、Ctrl+Delete 捨棄、Ctrl+End 覆蓋、Ctrl+Insert 新增。</p>
+                    <p class="hint">中間預覽區上下並排顯示原始／壓縮後影片，播放、暫停、拖曳進度條會同步；在預覽區滾動滑鼠滾輪可縮放，拖曳可平移，兩支影片同步縮放/平移。</p>
                 </details>
                 <div id="batch-actions" hidden>
                     <button id="select-all-button">全選</button>
@@ -38,12 +39,29 @@
             <section id="middle-panel" class="panel">
                 <div id="preview-header">
                     <span id="preview-title">選擇左側影片以預覽</span>
-                    <span id="preview-meta"></span>
-                    <button id="preview-toggle-original" hidden>查看原始影片</button>
                 </div>
                 <div id="preview-viewport">
-                    <video id="main-preview-video" hidden controls></video>
-                    <div id="preview-placeholder">尚未選取影片</div>
+                    <div id="preview-empty-placeholder">尚未選取影片</div>
+                    <div class="preview-pane" id="preview-pane-original" hidden>
+                        <div class="preview-pane-caption">
+                            <span class="preview-pane-tag">原始</span>
+                            <span id="preview-meta-original"></span>
+                        </div>
+                        <video id="preview-video-original" muted></video>
+                    </div>
+                    <div class="preview-pane" id="preview-pane-result" hidden>
+                        <div class="preview-pane-caption">
+                            <span class="preview-pane-tag">壓縮後</span>
+                            <span id="preview-meta-result"></span>
+                        </div>
+                        <video id="preview-video-result"></video>
+                        <div id="preview-result-placeholder">尚未壓縮</div>
+                    </div>
+                </div>
+                <div id="preview-controls" hidden>
+                    <button id="preview-play-pause">▶</button>
+                    <input id="preview-seek" type="range" min="0" max="1000" value="0" step="1" />
+                    <span id="preview-time">0:00 / 0:00</span>
                 </div>
                 <div id="preview-compare" hidden></div>
                 <div id="preview-actions" class="item-actions" hidden>
@@ -145,7 +163,7 @@
                     </div>
                 </details>
 
-                <p class="hint">壓縮完成後會先顯示預覽，可切換查看原始/壓縮後影片再決定要新增為獨立項目還是覆蓋原始檔案。</p>
+                <p class="hint">壓縮完成後會先在中間並排預覽原始與壓縮後影片（同步播放，可滾輪縮放／拖曳平移），再決定要新增為獨立項目還是覆蓋原始檔案。</p>
 
                 <div class="button-row">
                     <button id="start-button" disabled>開始壓縮</button>

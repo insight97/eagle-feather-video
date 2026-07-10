@@ -15,9 +15,10 @@ let itemRows = new Map(); // itemId -> <li> element, rebuilt each renderItemList
 let selectedForBulk = new Set(); // itemIds selected via click/ctrl+click/shift+click
 let selectionAnchorId = null; // last non-shift click, range base for shift+click
 let activeItemId = null;
-let previewShowOriginal = false;
-let mainPreviewVideo = null; // cached in onPluginCreate; static element, never recreated
-let pendingLoadedMetadataHandler = null; // guards against stale resume-time/play-state from a rapid double-toggle
+let previewVideoOriginal = null; // cached in onPluginCreate; static element, never recreated
+let previewVideoResult = null; // ditto
+let previewZoom = { scale: 1, tx: 0, ty: 0 }; // shared by both panes -- one zoom/pan state, not per-video
+let previewSeeking = false; // true while the user is dragging the shared seek bar, so timeupdate doesn't fight the drag
 
 function fileUrlFor(localPath) {
     return require('url').pathToFileURL(localPath).href;
@@ -307,11 +308,12 @@ function probeOriginal(item) {
     return probeCache.get(item.id);
 }
 
-// ---- middle panel: video preview (toggle original/result, time-preserving) ----
+// ---- middle panel: synced dual video preview (original + result) ----
+
+let previewResultAvailable = false; // whether the currently active item has a compressed result to show/sync
 
 function selectItem(itemId) {
     activeItemId = itemId;
-    previewShowOriginal = false; // default to the result (if any) when switching videos
     itemRows.forEach((li, id) => li.classList.toggle('active', id === itemId));
     renderActivePreview();
 }
@@ -350,10 +352,13 @@ function formatBytes(bytes) {
     return `${value.toFixed(1)} ${units[unitIndex]}`;
 }
 
+// Floor (not round) so a ticking playback clock doesn't flicker back a
+// second on float jitter; '0:00' fallback covers both "not loaded yet" (0)
+// and invalid input, so callers don't need their own guard for either.
 function formatDuration(seconds) {
-    if (!Number.isFinite(seconds) || seconds <= 0) return '';
+    if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
     const m = Math.floor(seconds / 60);
-    const s = Math.round(seconds % 60);
+    const s = Math.floor(seconds % 60);
     return `${m}:${String(s).padStart(2, '0')}`;
 }
 
@@ -367,93 +372,172 @@ function metaLine(meta) {
     return parts.join('　');
 }
 
-// Swaps the <video> source to whichever version (original/result) is
-// currently selected by previewShowOriginal. When preserveState is true
-// (only the toggle button asks for this), captures the current playback
-// position/play-state from the element itself right before swapping and
-// restores it once the new source's metadata has loaded, so switching
-// mid-playback continues rather than resetting to 0:00. Owning the capture
-// here (not in the caller) keeps "swap and preserve" as one primitive
-// instead of splitting it across two layers.
-function setPreviewSource(url, { preserveState = false } = {}) {
-    const video = mainPreviewVideo;
-    const resumeTime = preserveState ? video.currentTime : 0;
-    const resumePlaying = preserveState ? !video.paused : false;
+// ---- zoom / pan (one shared state, applied identically to both panes) ----
 
-    video.hidden = false;
-    document.getElementById('preview-placeholder').hidden = true;
+const PREVIEW_ZOOM_MIN = 1;
+const PREVIEW_ZOOM_MAX = 8;
+const PREVIEW_ZOOM_FACTOR = 1.35; // multiplicative step per wheel tick
 
-    // A rapid double-toggle would otherwise leave a stale listener from the
-    // first swap attached when the second swap's 'loadedmetadata' fires,
-    // applying the wrong (first-click's) resume time/play state.
-    if (pendingLoadedMetadataHandler) {
-        video.removeEventListener('loadedmetadata', pendingLoadedMetadataHandler);
-    }
-
-    const onLoaded = () => {
-        video.removeEventListener('loadedmetadata', onLoaded);
-        pendingLoadedMetadataHandler = null;
-        if (resumeTime) video.currentTime = Math.min(resumeTime, video.duration || resumeTime);
-        if (resumePlaying) video.play().catch(() => {});
-    };
-    pendingLoadedMetadataHandler = onLoaded;
-    video.addEventListener('loadedmetadata', onLoaded);
-    video.src = url;
+function applyPreviewZoom() {
+    const transform = `translate(${previewZoom.tx}px, ${previewZoom.ty}px) scale(${previewZoom.scale})`;
+    previewVideoOriginal.style.transform = transform;
+    previewVideoResult.style.transform = transform;
 }
 
-// preserveState defaults to false (fresh 0:00/paused start) -- the toggle
-// handler below is the only caller that asks to carry playback state over.
-function renderActivePreview({ preserveState = false } = {}) {
-    const video = mainPreviewVideo;
-    const placeholder = document.getElementById('preview-placeholder');
+function resetPreviewZoom() {
+    previewZoom = { scale: 1, tx: 0, ty: 0 };
+    applyPreviewZoom();
+}
+
+function zoomPreviewBy(factor) {
+    previewZoom.scale = clamp(previewZoom.scale * factor, PREVIEW_ZOOM_MIN, PREVIEW_ZOOM_MAX);
+    if (previewZoom.scale === PREVIEW_ZOOM_MIN) { previewZoom.tx = 0; previewZoom.ty = 0; }
+    applyPreviewZoom();
+}
+
+function handlePreviewWheel(event) {
+    event.preventDefault();
+    zoomPreviewBy(event.deltaY < 0 ? PREVIEW_ZOOM_FACTOR : 1 / PREVIEW_ZOOM_FACTOR);
+}
+
+// Dragging anywhere in the viewport (spanning both panes) pans both at once
+// since they share one transform -- there's nothing pane-specific to track.
+function setupPreviewDrag(viewport) {
+    let startX = 0;
+    let startY = 0;
+    let originTx = 0;
+    let originTy = 0;
+
+    trackDrag(viewport, {
+        shouldStart: (event) => event.button === 0,
+        onStart: (event) => {
+            startX = event.clientX;
+            startY = event.clientY;
+            originTx = previewZoom.tx;
+            originTy = previewZoom.ty;
+            viewport.classList.add('dragging');
+        },
+        onMove: (event) => {
+            previewZoom.tx = originTx + (event.clientX - startX);
+            previewZoom.ty = originTy + (event.clientY - startY);
+            applyPreviewZoom();
+        },
+        onEnd: () => viewport.classList.remove('dragging'),
+    });
+}
+
+// ---- synced playback controls (one control bar drives both videos) ----
+
+function updatePreviewPlayPauseIcon() {
+    document.getElementById('preview-play-pause').textContent = previewVideoOriginal.paused ? '▶' : '⏸';
+}
+
+function togglePreviewPlayPause() {
+    if (previewVideoOriginal.paused) {
+        previewVideoOriginal.play().catch(() => {});
+        if (previewResultAvailable) previewVideoResult.play().catch(() => {});
+    } else {
+        previewVideoOriginal.pause();
+        if (previewResultAvailable) previewVideoResult.pause();
+    }
+}
+
+function seekPreviewTo(seconds) {
+    previewVideoOriginal.currentTime = seconds;
+    if (previewResultAvailable) previewVideoResult.currentTime = seconds;
+}
+
+function handlePreviewSeekInput() {
+    const duration = previewVideoOriginal.duration || 0;
+    if (duration <= 0) return;
+    const fraction = parseInt(document.getElementById('preview-seek').value, 10) / 1000;
+    seekPreviewTo(fraction * duration);
+}
+
+// Drives the seek bar/time text from the original's natural playback (the
+// "primary" video), and nudges the result back in line if it's drifted more
+// than ~0.3s (different codecs can drift a few frames apart over a long
+// clip -- this is a light periodic correction, not a hard lock every frame).
+function handlePreviewTimeUpdate() {
+    const duration = previewVideoOriginal.duration || 0;
+    if (!previewSeeking && duration > 0) {
+        document.getElementById('preview-seek').value = String(Math.round((previewVideoOriginal.currentTime / duration) * 1000));
+    }
+    document.getElementById('preview-time').textContent = `${formatDuration(previewVideoOriginal.currentTime)} / ${formatDuration(duration)}`;
+
+    if (previewResultAvailable && Math.abs(previewVideoResult.currentTime - previewVideoOriginal.currentTime) > 0.3) {
+        previewVideoResult.currentTime = previewVideoOriginal.currentTime;
+    }
+}
+
+function renderActivePreview() {
     const title = document.getElementById('preview-title');
-    const meta = document.getElementById('preview-meta');
+    const emptyPlaceholder = document.getElementById('preview-empty-placeholder');
+    const originalPane = document.getElementById('preview-pane-original');
+    const resultPane = document.getElementById('preview-pane-result');
+    const resultPlaceholder = document.getElementById('preview-result-placeholder');
+    const controls = document.getElementById('preview-controls');
     const compare = document.getElementById('preview-compare');
     const actions = document.getElementById('preview-actions');
-    const toggleButton = document.getElementById('preview-toggle-original');
+    const metaOriginal = document.getElementById('preview-meta-original');
+    const metaResult = document.getElementById('preview-meta-result');
+
+    resetPreviewZoom();
+    previewVideoOriginal.pause();
+    previewVideoResult.pause();
 
     const item = selectedItems.find((it) => it.id === activeItemId);
     if (!item) {
-        video.hidden = true;
-        video.removeAttribute('src');
-        placeholder.hidden = false;
         title.textContent = '選擇左側影片以預覽';
-        meta.textContent = '';
+        emptyPlaceholder.hidden = false;
+        originalPane.hidden = true;
+        resultPane.hidden = true;
+        controls.hidden = true;
         compare.hidden = true;
         actions.hidden = true;
-        toggleButton.hidden = true;
+        previewVideoOriginal.removeAttribute('src');
+        previewVideoResult.removeAttribute('src');
+        previewResultAvailable = false;
         return;
     }
 
     const pending = pendingResults.get(item.id);
     const saved = savedPreviews.get(item.id);
     const result = pending || saved;
-    const showingOriginal = !result || previewShowOriginal;
     const requestedItemId = item.id;
 
-    placeholder.hidden = true;
+    emptyPlaceholder.hidden = true;
+    originalPane.hidden = false;
+    resultPane.hidden = false; // stays visible even with no result yet, showing the "尚未壓縮" placeholder -- keeps the two-row layout stable
+    controls.hidden = false;
     actions.hidden = !pending; // save/discard only make sense while still pending
 
-    toggleButton.hidden = !result;
-    toggleButton.textContent = showingOriginal ? '查看壓縮後結果' : '查看原始影片';
+    title.textContent = `${item.name}.${item.ext}`;
+    document.getElementById('preview-seek').value = '0';
+    document.getElementById('preview-time').textContent = '0:00 / 0:00';
+    updatePreviewPlayPauseIcon();
 
-    title.textContent = showingOriginal
-        ? (result ? `${item.name}.${item.ext}（原始，與壓縮結果比較中）` : `${item.name}.${item.ext}（原始）`)
-        : `${item.name}.${item.ext}（${pending ? '壓縮後預覽' : '已存檔的壓縮版本'}）`;
+    previewVideoOriginal.src = fileUrlFor(item.filePath);
+    metaOriginal.textContent = '讀取中...';
+    probeOriginal(item).then((srcMeta) => {
+        if (activeItemId !== requestedItemId) return; // selection moved on before this resolved
+        metaOriginal.textContent = metaLine({ ...srcMeta, sizeBytes: item.size });
+    }).catch(() => {
+        if (activeItemId !== requestedItemId) return;
+        metaOriginal.textContent = '讀取影片資訊失敗';
+    });
 
-    meta.textContent = '讀取中...';
-    setPreviewSource(fileUrlFor(showingOriginal ? item.filePath : result.path), { preserveState });
-
-    if (showingOriginal) {
-        probeOriginal(item).then((srcMeta) => {
-            if (activeItemId !== requestedItemId) return; // selection moved on before this resolved
-            meta.textContent = metaLine({ ...srcMeta, sizeBytes: item.size });
-        }).catch((err) => {
-            if (activeItemId !== requestedItemId) return;
-            meta.textContent = '讀取影片資訊失敗';
-        });
+    previewResultAvailable = !!result;
+    if (result) {
+        resultPlaceholder.hidden = true;
+        previewVideoResult.hidden = false;
+        previewVideoResult.src = fileUrlFor(result.path);
+        metaResult.textContent = metaLine(result.outMeta);
     } else {
-        meta.textContent = metaLine(result.outMeta);
+        resultPlaceholder.hidden = false;
+        previewVideoResult.hidden = true;
+        previewVideoResult.removeAttribute('src');
+        metaResult.textContent = '';
     }
 
     if (result && result.srcMeta && result.outMeta) {
@@ -467,16 +551,6 @@ function renderActivePreview({ preserveState = false } = {}) {
     } else {
         compare.hidden = true;
     }
-}
-
-// Flips original/result and re-renders, carrying the current playback
-// position/state across the swap (setPreviewSource captures/restores it).
-// Bidirectional: calling this again while viewing the result switches back
-// to the original, same continuation behavior either direction.
-function togglePreviewSource() {
-    if (mainPreviewVideo.hidden) return;
-    previewShowOriginal = !previewShowOriginal;
-    renderActivePreview({ preserveState: true });
 }
 
 // ---- resizable columns ----
@@ -559,10 +633,7 @@ function showPreview(item, outputPath, { srcMeta, outMeta }) {
     setItemStatus(item.id, '預覽完成，請選擇存檔方式', 'preview');
     updateBatchActionsVisibility();
 
-    if (item.id === activeItemId) {
-        previewShowOriginal = false; // show the just-finished result, not the original
-        renderActivePreview();
-    }
+    if (item.id === activeItemId) renderActivePreview();
 }
 
 async function confirmSave(itemId, mode) {
@@ -589,7 +660,6 @@ async function confirmSave(itemId, mode) {
         clearItemReadyState(itemId);
         setItemStatus(itemId, '完成', 'done');
         log(`完成: ${item.name}`);
-        if (itemId === activeItemId) previewShowOriginal = false; // show the just-saved result, not the original
     } catch (err) {
         setItemStatus(itemId, '存檔失敗', 'error');
         log(`存檔失敗: ${item.name} - ${err.message}`);
@@ -778,7 +848,8 @@ async function forceStopAllWork() {
 eagle.onPluginCreate(async (plugin) => {
     log(`外掛已載入 (${plugin.manifest.name} v${plugin.manifest.version})`);
 
-    mainPreviewVideo = document.getElementById('main-preview-video');
+    previewVideoOriginal = document.getElementById('preview-video-original');
+    previewVideoResult = document.getElementById('preview-video-result');
     restorePanelWidths();
     restoreSettings();
     updateCrfValueLabel();
@@ -842,7 +913,23 @@ eagle.onPluginCreate(async (plugin) => {
         else confirmSave(activeItemId, action);
     });
 
-    document.getElementById('preview-toggle-original').addEventListener('click', togglePreviewSource);
+    document.getElementById('preview-play-pause').addEventListener('click', togglePreviewPlayPause);
+    previewVideoOriginal.addEventListener('play', updatePreviewPlayPauseIcon);
+    previewVideoOriginal.addEventListener('pause', updatePreviewPlayPauseIcon);
+    previewVideoOriginal.addEventListener('ended', () => {
+        if (previewResultAvailable) previewVideoResult.pause();
+    });
+    previewVideoOriginal.addEventListener('timeupdate', handlePreviewTimeUpdate);
+
+    const seekEl = document.getElementById('preview-seek');
+    seekEl.addEventListener('mousedown', () => { previewSeeking = true; });
+    seekEl.addEventListener('input', handlePreviewSeekInput);
+    seekEl.addEventListener('change', () => { previewSeeking = false; });
+    window.addEventListener('mouseup', () => { previewSeeking = false; }); // safety net if the drag ends outside the slider
+
+    const previewViewport = document.getElementById('preview-viewport');
+    previewViewport.addEventListener('wheel', handlePreviewWheel, { passive: false });
+    setupPreviewDrag(previewViewport);
 
     setupResizer(document.querySelector('.resizer[data-resizer="left"]'), document.getElementById('left-panel'), {
         min: 180,

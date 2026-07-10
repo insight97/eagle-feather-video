@@ -28,11 +28,12 @@ html, body {
     flex: 0 0 auto;
 }
 
-/* Shared "secondary button" look for ffmpeg-bar, the preview toggle, and the
-   preview save/discard row -- one base + per-context padding/font-size. */
+/* Shared "secondary button" look for ffmpeg-bar, the preview play/pause
+   button, and the preview save/discard row -- one base + per-context
+   padding/font-size. */
 #ffmpeg-bar button,
 .item-actions button,
-#preview-toggle-original {
+#preview-controls button {
     background: #3a3a3a;
     border: 1px solid #4a4a4a;
     color: #ddd;
@@ -42,7 +43,7 @@ html, body {
 
 #ffmpeg-bar button:hover,
 .item-actions button:hover,
-#preview-toggle-original:hover {
+#preview-controls button:hover {
     background: #454545;
 }
 
@@ -306,38 +307,108 @@ html, body {
     min-width: 0;
 }
 
-#preview-meta {
-    flex: 0 0 auto;
-    color: #777;
-    font-variant-numeric: tabular-nums;
-}
-
-#preview-toggle-original {
-    flex: 0 0 auto;
-    margin-left: auto;
-    padding: 4px 10px;
-    font-size: 11px;
-}
-
 #preview-viewport {
     flex: 1;
     min-height: 0;
-    overflow: hidden;
+    display: flex;
+    flex-direction: column;
     background: #000;
+    position: relative;
+    cursor: grab;
+}
+
+#preview-viewport.dragging {
+    cursor: grabbing;
+}
+
+#preview-empty-placeholder {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #666;
+    font-size: 13px;
+}
+
+/* Two stacked, equal-height panes -- original on top, result on bottom,
+   sharing one zoom/pan transform and one play/seek control bar below. */
+.preview-pane {
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
     display: flex;
     align-items: center;
     justify-content: center;
     position: relative;
+    border-bottom: 1px solid #333;
 }
 
-#main-preview-video {
+.preview-pane:last-child {
+    border-bottom: none;
+}
+
+.preview-pane video {
     max-width: 100%;
     max-height: 100%;
+    transform-origin: center center;
+    -webkit-user-drag: none;
+    user-select: none;
 }
 
-#preview-placeholder {
+.preview-pane-caption {
+    position: absolute;
+    top: 6px;
+    left: 8px;
+    z-index: 1;
+    display: flex;
+    gap: 8px;
+    align-items: baseline;
+    font-size: 11px;
+    color: #ccc;
+    background: rgba(0, 0, 0, 0.55);
+    padding: 3px 8px;
+    border-radius: 4px;
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+}
+
+.preview-pane-tag {
+    font-weight: 600;
+    color: #fff;
+    font-size: 10px;
+}
+
+#preview-result-placeholder {
     color: #666;
-    font-size: 13px;
+    font-size: 12px;
+}
+
+#preview-controls {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 14px;
+    border-top: 1px solid #333;
+}
+
+#preview-controls button {
+    flex: 0 0 auto;
+    padding: 4px 10px;
+    font-size: 12px;
+    min-width: 32px;
+}
+
+#preview-seek {
+    flex: 1;
+}
+
+#preview-time {
+    flex: 0 0 auto;
+    font-size: 11px;
+    color: #999;
+    font-variant-numeric: tabular-nums;
 }
 
 #preview-compare {
