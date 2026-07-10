@@ -27,6 +27,7 @@ let currentSample = null; // { path, start, duration } while a sample-estimate p
 let previewPlayRequestId = 0; // invalidates async ready/seek waits when playback is paused or reloaded
 let previewPlayPending = false;
 let sampleLoopInProgress = false;
+let cancelPendingFrameWait = null;
 
 function fileUrlFor(localPath) {
     return require('url').pathToFileURL(localPath).href;
@@ -500,9 +501,32 @@ function waitForPreviewVideoReady(video) {
     });
 }
 
+// play() resolves when the media element enters the playing state, which can
+// still be before Chromium submits the first decoded frame to the compositor.
+// Waiting for the video-frame callback prevents the freshly encoded side from
+// visibly starting behind an original whose paused frame is already rendered.
+function waitForPresentedVideoFrame(video) {
+    if (typeof video.requestVideoFrameCallback !== 'function') return Promise.resolve();
+
+    return new Promise((resolve) => {
+        let frameCallbackId;
+        const finish = () => {
+            if (frameCallbackId !== undefined && typeof video.cancelVideoFrameCallback === 'function') {
+                video.cancelVideoFrameCallback(frameCallbackId);
+            }
+            if (cancelPendingFrameWait === finish) cancelPendingFrameWait = null;
+            resolve();
+        };
+        cancelPendingFrameWait?.();
+        cancelPendingFrameWait = finish;
+        frameCallbackId = video.requestVideoFrameCallback(finish);
+    });
+}
+
 function pausePreviewPlayback() {
     previewPlayRequestId++;
     previewPlayPending = false;
+    cancelPendingFrameWait?.();
     previewVideoOriginal.pause();
     previewVideoResult.pause();
     previewVideoOriginal.playbackRate = 1;
@@ -520,11 +544,11 @@ async function playPreviewInSync() {
         await Promise.all(videos.map(waitForPreviewVideoReady));
         if (requestId !== previewPlayRequestId) return;
 
-        // Chromium resolves play() once playback has actually started. Start
-        // the result first so a freshly encoded sample can never render late;
-        // the original follows immediately and remains the master clock.
+        // Start the result first and wait for its first frame to reach the
+        // compositor. play() alone can resolve one or more frames earlier.
         if (previewResultAvailable) {
             await previewVideoResult.play();
+            await waitForPresentedVideoFrame(previewVideoResult);
             if (requestId !== previewPlayRequestId) {
                 previewVideoResult.pause();
                 return;

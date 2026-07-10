@@ -351,15 +351,22 @@ class FFmpegClient {
         const fs = require('fs');
         const samplePath = path.join(os.tmpdir(), `eagle-compress-sample-${Date.now()}-${Math.random().toString(36).slice(2)}.${profile.container}`);
 
-        // Reuse the exact same encode args the real job would use, then
-        // splice in -ss (input option, fast keyframe seek) before -i and -t
-        // (output option, stop after this long) after it -- the standard
-        // documented ffmpeg pattern for encoding just a slice of a file.
+        // Seek close to the sample as an input option (fast/keyframe-based),
+        // then trim the remaining short preroll as an output option (decoded
+        // frame-accurate seek). A lone input-side -ss can start on a nearby
+        // timestamp for some containers, making sample time 0 show a
+        // different frame than original time resolvedStart. Keeping only a
+        // two-second preroll avoids decoding a long video from its beginning.
         const fullArgs = this.buildArgs(settings, { inputPath, outputPath: samplePath, durationSec, sourceAudioCodec });
         const inputIndex = fullArgs.indexOf('-i');
+        const accurateSeekSec = Math.min(2, resolvedStart);
+        const fastSeekSec = resolvedStart - accurateSeekSec;
         const sampleArgs = [
-            ...fullArgs.slice(0, inputIndex), '-ss', String(resolvedStart),
-            ...fullArgs.slice(inputIndex, inputIndex + 2), '-t', String(sampleDurationSec),
+            ...fullArgs.slice(0, inputIndex),
+            ...(fastSeekSec > 0 ? ['-ss', String(fastSeekSec)] : []),
+            ...fullArgs.slice(inputIndex, inputIndex + 2),
+            ...(accurateSeekSec > 0 ? ['-ss', String(accurateSeekSec)] : []),
+            '-t', String(sampleDurationSec),
             ...fullArgs.slice(inputIndex + 2),
         ];
 
