@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+    <title>Video Compressor</title>
+    <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+    <div id="app">
+        <header id="ffmpeg-bar">
+            <span id="status-dot" class="status-dot status-unknown"></span>
+            <span id="ffmpeg-message">檢查 FFmpeg 中...</span>
+            <button id="install-ffmpeg" hidden>安裝 FFmpeg</button>
+        </header>
+
+        <main id="workspace">
+            <section id="left-panel" class="panel">
+                <h3>選取的影片 (<span id="item-count">0</span>)</h3>
+                <details id="selection-help">
+                    <summary>操作說明</summary>
+                    <p class="hint">點擊選取單張；Ctrl/Cmd+點擊可加選；Shift+點擊可選取範圍；也可在空白處拖曳框選。</p>
+                    <p class="hint">快捷鍵：←/→ 切換影片、Ctrl+Delete 捨棄、Ctrl+End 覆蓋、Ctrl+Insert 新增。</p>
+                </details>
+                <div id="batch-actions" hidden>
+                    <button id="select-all-button">全選</button>
+                    <span>已選取 <span id="selected-count">0</span> / <span id="pending-count">0</span> 張待確認</span>
+                    <button id="batch-new" disabled>新增選取</button>
+                    <button id="batch-replace" disabled>覆蓋選取</button>
+                    <button id="batch-discard" class="discard" disabled>捨棄選取</button>
+                </div>
+                <ul id="item-list"></ul>
+                <div id="marquee-select" hidden></div>
+            </section>
+
+            <div class="resizer" data-resizer="left"></div>
+
+            <section id="middle-panel" class="panel">
+                <div id="preview-header">
+                    <span id="preview-title">選擇左側影片以預覽</span>
+                    <span id="preview-meta"></span>
+                    <button id="preview-toggle-original" hidden>查看原始影片</button>
+                </div>
+                <div id="preview-viewport">
+                    <video id="main-preview-video" hidden controls></video>
+                    <div id="preview-placeholder">尚未選取影片</div>
+                </div>
+                <div id="preview-compare" hidden></div>
+                <div id="preview-actions" class="item-actions" hidden>
+                    <button data-action="new">新增為獨立項目</button>
+                    <button data-action="replace">覆蓋原始檔案</button>
+                    <button data-action="discard" class="discard">捨棄</button>
+                </div>
+            </section>
+
+            <div class="resizer" data-resizer="right"></div>
+
+            <section id="right-panel" class="panel">
+                <div class="field">
+                    <label for="format-select">輸出格式</label>
+                    <select id="format-select">
+                        <option value="mp4-h264">MP4（H.264，相容性最好）</option>
+                        <option value="mp4-h265">MP4（H.265，同畫質檔案更小）</option>
+                        <option value="webm-vp9">WebM（VP9）</option>
+                    </select>
+                </div>
+
+                <div class="field">
+                    <label for="crf-range">畫質 <span id="crf-value" class="field-value"></span></label>
+                    <div class="range-row">
+                        <span class="range-label">檔案小</span>
+                        <input id="crf-range" type="range" min="18" max="35" step="1" value="23" />
+                        <span class="range-label">畫質好</span>
+                    </div>
+                </div>
+
+                <div class="field">
+                    <label for="resolution-select">解析度上限</label>
+                    <select id="resolution-select">
+                        <option value="original">保持原始</option>
+                        <option value="1080p">1080p</option>
+                        <option value="720p">720p</option>
+                        <option value="480p">480p</option>
+                        <option value="custom">自訂（於進階選項設定）</option>
+                    </select>
+                </div>
+
+                <div class="field">
+                    <label for="audio-select">音訊</label>
+                    <select id="audio-select">
+                        <option value="keep">保留原始</option>
+                        <option value="bitrate">降低位元率</option>
+                        <option value="remove">移除</option>
+                    </select>
+                </div>
+
+                <details id="advanced-options">
+                    <summary>進階選項</summary>
+
+                    <div class="field">
+                        <label for="preset-select">Preset（速度 ↔ 壓縮率）</label>
+                        <select id="preset-select">
+                            <option value="ultrafast">ultrafast（最快，檔案較大）</option>
+                            <option value="veryfast">veryfast</option>
+                            <option value="fast">fast</option>
+                            <option value="medium" selected>medium（預設）</option>
+                            <option value="slow">slow</option>
+                            <option value="slower">slower</option>
+                            <option value="veryslow">veryslow（最慢，壓縮率最佳）</option>
+                        </select>
+                    </div>
+
+                    <div class="field">
+                        <label>壓縮模式</label>
+                        <div class="radio-row">
+                            <label><input type="radio" name="size-mode" value="crf" checked /> 依畫質（CRF）</label>
+                            <label><input type="radio" name="size-mode" value="target-size" /> 依目標檔案大小</label>
+                        </div>
+                    </div>
+
+                    <div class="field" id="target-size-field" hidden>
+                        <label for="target-size-input">目標檔案大小 (MB)</label>
+                        <input id="target-size-input" type="number" min="1" step="1" placeholder="例如 20" />
+                    </div>
+
+                    <div class="field" id="custom-resolution-field" hidden>
+                        <label for="custom-height-input">自訂高度 (px，寬度依比例自動計算)</label>
+                        <input id="custom-height-input" type="number" min="1" step="2" placeholder="例如 540" />
+                    </div>
+
+                    <div class="field" id="audio-bitrate-field" hidden>
+                        <label for="audio-bitrate-input">音訊位元率 (kbps)</label>
+                        <input id="audio-bitrate-input" type="number" min="32" step="16" value="128" />
+                    </div>
+
+                    <div class="field">
+                        <label for="custom-args-input">自訂 ffmpeg 參數（選填）</label>
+                        <input id="custom-args-input" type="text" spellcheck="false" placeholder="例如 -tune film" />
+                        <p class="hint">以空白分隔，不支援含空白的參數值。</p>
+                    </div>
+                </details>
+
+                <p class="hint">壓縮完成後會先顯示預覽，可切換查看原始/壓縮後影片再決定要新增為獨立項目還是覆蓋原始檔案。</p>
+
+                <div class="button-row">
+                    <button id="start-button" disabled>開始壓縮</button>
+                    <button id="cancel-button" hidden>取消</button>
+                </div>
+
+                <div id="log"></div>
+            </section>
+        </main>
+    </div>
+
+    <script src="js/ffmpeg-client.js"></script>
+    <script src="js/plugin.js"></script>
+</body>
+</html>
