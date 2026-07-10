@@ -192,6 +192,7 @@ function updateBatchActionsVisibility() {
     const totalRows = itemRows.size;
     const allSelected = totalRows > 0 && selectedForBulk.size === totalRows;
     document.getElementById('select-all-button').textContent = allSelected ? '取消全選' : '全選';
+    updateStartButtonState();
 }
 
 // Applies mode ('new' | 'replace' | 'discard') to whichever selected rows
@@ -269,17 +270,21 @@ async function detectAndApplyNvenc() {
     }
 }
 
-// True once at least one video is selected and FFmpeg is ready (covers both
-// "not installed yet" and "still checking" cases). Shared by the idle-state
-// button update and the running-state one below so there's one definition
-// of "is starting allowed" instead of two copies drifting apart.
+// Shared readiness gate for both compression scopes. Item-specific pending
+// and saving state is handled separately by canCompressItem().
 function canStart() {
-    return selectedItems.length > 0 && ffmpegReady;
+    return ffmpegReady && !currentAbortController && !currentEstimateAbortController;
+}
+
+function canCompressItem(item) {
+    return !!item && !pendingResults.has(item.id) && !activeSavePromises.has(item.id);
 }
 
 function updateStartButtonState() {
-    document.getElementById('start-button').disabled = !canStart()
-        || !!currentAbortController || !!currentEstimateAbortController;
+    const idleAndReady = canStart();
+    const activeItem = selectedItems.find((item) => item.id === activeItemId);
+    document.getElementById('start-active-button').disabled = !idleAndReady || !canCompressItem(activeItem);
+    document.getElementById('start-button').disabled = !idleAndReady || !selectedItems.some(canCompressItem);
 }
 
 function buildItemRow(item) {
@@ -334,7 +339,7 @@ async function loadSelectedItems() {
     if (newItems.length === 0) return;
 
     const hadItemsBefore = selectedItems.length > 0;
-    selectedItems.push(...newItems); // mutate in place -- an in-flight worker's `cursor < selectedItems.length` check picks these up automatically
+    selectedItems.push(...newItems);
     appendItemRows(newItems);
     if (!activeItemId) selectItem(newItems[0].id);
     updateStartButtonState();
@@ -365,6 +370,7 @@ function selectItem(itemId) {
     activeItemId = itemId;
     itemRows.forEach((li, id) => li.classList.toggle('active', id === itemId));
     renderActivePreview();
+    updateStartButtonState();
 }
 
 // Selects only itemId (clearing any other selection) and makes it the
@@ -1149,8 +1155,16 @@ function updateCrfValueLabel() {
 // ---- batch run ----
 
 function setBatchRunningUI(running) {
-    if (running) document.getElementById('start-button').disabled = true;
-    else updateStartButtonState();
+    const startAllButton = document.getElementById('start-button');
+    const startActiveButton = document.getElementById('start-active-button');
+    startAllButton.hidden = running;
+    startActiveButton.hidden = running;
+    if (running) {
+        startAllButton.disabled = true;
+        startActiveButton.disabled = true;
+    } else {
+        updateStartButtonState();
+    }
     const cancelButton = document.getElementById('cancel-button');
     cancelButton.hidden = !running;
     cancelButton.disabled = false;
@@ -1170,8 +1184,14 @@ function validateSettingsOrGetError(settings) {
     return null;
 }
 
-function startBatch() {
+function startBatch(items, scopeLabel) {
     if (currentAbortController || currentEstimateAbortController) return;
+    const itemsToCompress = items.filter(canCompressItem);
+    if (itemsToCompress.length === 0) {
+        log('沒有可壓縮的影片；待確認或正在存檔的項目會先略過');
+        updateStartButtonState();
+        return;
+    }
     const settings = readSettingsSnapshot();
     const settingsError = validateSettingsOrGetError(settings);
     if (settingsError) {
@@ -1181,12 +1201,12 @@ function startBatch() {
     persistSettings();
 
     log(settings.concurrency > 1
-        ? `開始壓縮 ${selectedItems.length} 支影片（同時處理 ${settings.concurrency} 支）`
-        : `開始壓縮 ${selectedItems.length} 支影片`);
+        ? `開始壓縮${scopeLabel}：${itemsToCompress.length} 支影片（同時處理 ${settings.concurrency} 支）`
+        : `開始壓縮${scopeLabel}：${itemsToCompress.length} 支影片`);
     currentAbortController = new AbortController();
     setBatchRunningUI(true);
 
-    activeBatchPromise = runBatchLoop(settings).finally(() => {
+    activeBatchPromise = runBatchLoop(itemsToCompress, settings).finally(() => {
         currentAbortController = null;
         activeBatchPromise = null;
         setBatchRunningUI(false);
@@ -1322,20 +1342,20 @@ async function compressOneItem(item, settings) {
     }
 }
 
-// Runs selectedItems through a pool of settings.concurrency workers, each
+// Runs a fixed snapshot through a pool of settings.concurrency workers, each
 // pulling the next item off a shared cursor -- a plain worker-pool loop,
 // no library needed for this. Concurrency defaults to 1 (the original
 // sequential behavior); raising it helps when one ffmpeg process isn't
 // saturating all CPU cores (common at smaller resolutions or a fast preset).
-async function runBatchLoop(settings) {
+async function runBatchLoop(items, settings) {
     let cursor = 0;
     async function worker() {
-        while (cursor < selectedItems.length) {
-            await compressOneItem(selectedItems[cursor++], settings);
+        while (cursor < items.length) {
+            await compressOneItem(items[cursor++], settings);
         }
     }
 
-    const workerCount = Math.max(1, Math.min(settings.concurrency, selectedItems.length));
+    const workerCount = Math.max(1, Math.min(settings.concurrency, items.length));
     await Promise.all(Array.from({ length: workerCount }, worker));
 }
 
@@ -1372,6 +1392,12 @@ async function forceStopAllWork() {
     discardCurrentSample();
 }
 
+function confirmDiscardPendingResults() {
+    return pendingResults.size === 0 || window.confirm(
+        `尚有 ${pendingResults.size} 支已完成的轉檔結果尚未處理。關閉後將刪除這些結果，確定要關閉嗎？`,
+    );
+}
+
 eagle.onPluginCreate(async (plugin) => {
     log(`外掛已載入 (${plugin.manifest.name} v${plugin.manifest.version})`);
 
@@ -1401,7 +1427,11 @@ eagle.onPluginCreate(async (plugin) => {
         }
     });
 
-    document.getElementById('start-button').addEventListener('click', startBatch);
+    document.getElementById('start-active-button').addEventListener('click', () => {
+        const activeItem = selectedItems.find((item) => item.id === activeItemId);
+        startBatch(activeItem ? [activeItem] : [], '目前影片');
+    });
+    document.getElementById('start-button').addEventListener('click', () => startBatch([...selectedItems], '全部影片'));
     document.getElementById('cancel-button').addEventListener('click', cancelBatch);
     document.getElementById('estimate-size-button').addEventListener('click', () => {
         activeEstimatePromise = estimateActiveItemSize().finally(() => { activeEstimatePromise = null; });
@@ -1512,6 +1542,10 @@ eagle.onPluginCreate(async (plugin) => {
         if (readyToClose) return; // second pass, after cleanup: let it close
         if (!currentAbortController && !currentEstimateAbortController && !currentSample
             && pendingResults.size === 0 && savedPreviews.size === 0 && activeSavePromises.size === 0) return; // nothing to clean up
+
+        if (!confirmDiscardPendingResults()) {
+            return (event.returnValue = false);
+        }
 
         forceStopAllWork().finally(() => {
             readyToClose = true;

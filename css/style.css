@@ -591,7 +591,8 @@ html, body {
     gap: 8px;
 }
 
-#start-button {
+#start-button,
+#start-active-button {
     flex: 1;
     background: #3f6fd1;
     border: none;
@@ -602,13 +603,15 @@ html, body {
     cursor: pointer;
 }
 
-#start-button:disabled {
+#start-button:disabled,
+#start-active-button:disabled {
     background: #3a3a3a;
     color: #777;
     cursor: not-allowed;
 }
 
-#start-button:not(:disabled):hover {
+#start-button:not(:disabled):hover,
+#start-active-button:not(:disabled):hover {
     background: #3560b8;
 }
 
