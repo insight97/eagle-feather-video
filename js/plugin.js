@@ -705,12 +705,13 @@ const SETTINGS_FIELDS = [
     ['resolution', 'resolution-select'],
     ['audioMode', 'audio-select'],
     ['preset', 'preset-select'],
+    ['concurrency', 'concurrency-input'],
     ['targetSizeMB', 'target-size-input'],
     ['customHeight', 'custom-height-input'],
     ['audioBitrateKbps', 'audio-bitrate-input'],
     ['customArgs', 'custom-args-input'],
 ];
-const NUMERIC_SETTINGS_FIELDS = new Set(['crf', 'targetSizeMB', 'customHeight', 'audioBitrateKbps']);
+const NUMERIC_SETTINGS_FIELDS = new Set(['crf', 'targetSizeMB', 'customHeight', 'audioBitrateKbps', 'concurrency']);
 
 function readSettingsSnapshot() {
     const settings = {};
@@ -719,6 +720,7 @@ function readSettingsSnapshot() {
         settings[key] = NUMERIC_SETTINGS_FIELDS.has(key) ? (parseFloat(raw) || null) : raw;
     }
     settings.audioBitrateKbps = settings.audioBitrateKbps || 128;
+    settings.concurrency = Math.max(1, Math.round(settings.concurrency || 1));
     settings.sizeMode = document.querySelector('input[name="size-mode"]:checked').value;
     settings.hwAccel = document.getElementById('hwaccel-checkbox').checked ? 'nvenc' : 'none';
     return settings;
@@ -788,7 +790,9 @@ function startBatch() {
     }
     persistSettings();
 
-    log(`開始壓縮 ${selectedItems.length} 支影片`);
+    log(settings.concurrency > 1
+        ? `開始壓縮 ${selectedItems.length} 支影片（同時處理 ${settings.concurrency} 支）`
+        : `開始壓縮 ${selectedItems.length} 支影片`);
     currentAbortController = new AbortController();
     setBatchRunningUI(true);
 
@@ -799,47 +803,62 @@ function startBatch() {
     });
 }
 
-async function runBatchLoop(settings) {
+async function compressOneItem(item, settings) {
     const os = require('os');
     const path = require('path');
 
-    for (const item of selectedItems) {
-        if (currentAbortController.signal.aborted) {
+    if (currentAbortController.signal.aborted) {
+        setItemStatus(item.id, '已取消', 'error');
+        return;
+    }
+
+    try {
+        log(`開始壓縮: ${item.name}`);
+        setItemStatus(item.id, '分析中...');
+        const srcMeta = await probeOriginal(item);
+
+        const outPath = path.join(os.tmpdir(), `eagle-compress-${Date.now()}-${item.id}.${FORMAT_PROFILES[settings.format].container}`);
+
+        setItemStatus(item.id, '壓縮中 0%');
+        await ffmpegClient.compress({
+            inputPath: item.filePath,
+            outputPath: outPath,
+            settings,
+            durationSec: srcMeta.durationSec,
+            sourceAudioCodec: srcMeta.audioCodec,
+            signal: currentAbortController.signal,
+            onProgress: ({ percent }) => setItemStatus(item.id, `壓縮中 ${percent.toFixed(0)}%`),
+        });
+
+        const outMeta = await ffmpegClient.probe(outPath);
+        showPreview(item, outPath, { srcMeta: { ...srcMeta, sizeBytes: item.size }, outMeta });
+        log(`壓縮完成，等待確認存檔: ${item.name}`);
+    } catch (err) {
+        if (err.cancelled) {
             setItemStatus(item.id, '已取消', 'error');
-            continue;
-        }
-
-        try {
-            log(`開始壓縮: ${item.name}`);
-            setItemStatus(item.id, '分析中...');
-            const srcMeta = await probeOriginal(item);
-
-            const outPath = path.join(os.tmpdir(), `eagle-compress-${Date.now()}-${item.id}.${FORMAT_PROFILES[settings.format].container}`);
-
-            setItemStatus(item.id, '壓縮中 0%');
-            await ffmpegClient.compress({
-                inputPath: item.filePath,
-                outputPath: outPath,
-                settings,
-                durationSec: srcMeta.durationSec,
-                sourceAudioCodec: srcMeta.audioCodec,
-                signal: currentAbortController.signal,
-                onProgress: ({ percent }) => setItemStatus(item.id, `壓縮中 ${percent.toFixed(0)}%`),
-            });
-
-            const outMeta = await ffmpegClient.probe(outPath);
-            showPreview(item, outPath, { srcMeta: { ...srcMeta, sizeBytes: item.size }, outMeta });
-            log(`壓縮完成，等待確認存檔: ${item.name}`);
-        } catch (err) {
-            if (err.cancelled) {
-                setItemStatus(item.id, '已取消', 'error');
-                log(`已取消: ${item.name}`);
-            } else {
-                setItemStatus(item.id, '失敗', 'error');
-                log(`失敗: ${item.name} - ${err.message}`);
-            }
+            log(`已取消: ${item.name}`);
+        } else {
+            setItemStatus(item.id, '失敗', 'error');
+            log(`失敗: ${item.name} - ${err.message}`);
         }
     }
+}
+
+// Runs selectedItems through a pool of settings.concurrency workers, each
+// pulling the next item off a shared cursor -- a plain worker-pool loop,
+// no library needed for this. Concurrency defaults to 1 (the original
+// sequential behavior); raising it helps when one ffmpeg process isn't
+// saturating all CPU cores (common at smaller resolutions or a fast preset).
+async function runBatchLoop(settings) {
+    let cursor = 0;
+    async function worker() {
+        while (cursor < selectedItems.length) {
+            await compressOneItem(selectedItems[cursor++], settings);
+        }
+    }
+
+    const workerCount = Math.max(1, Math.min(settings.concurrency, selectedItems.length));
+    await Promise.all(Array.from({ length: workerCount }, worker));
 }
 
 function cancelBatch() {

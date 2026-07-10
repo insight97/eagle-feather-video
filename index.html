@@ -142,6 +142,12 @@
                         <p class="hint" id="hwaccel-status">偵測中...</p>
                     </div>
 
+                    <div class="field">
+                        <label for="concurrency-input">同時處理影片數量</label>
+                        <input id="concurrency-input" type="number" min="1" max="8" step="1" value="1" />
+                        <p class="hint">批次選取多支影片時，同時跑幾支壓縮。CPU 軟體編碼常常吃不滿所有核心，拉高這個數字可以更充分利用多核心加速；使用 NVENC 時部分顯卡/驅動限制同時編碼數量，建議維持 1。</p>
+                    </div>
+
                     <div class="field" id="target-size-field" hidden>
                         <label for="target-size-input">目標檔案大小 (MB)</label>
                         <input id="target-size-input" type="number" min="1" step="1" placeholder="例如 20" />
