@@ -474,6 +474,7 @@ function togglePreviewLayout() {
 const PREVIEW_ZOOM_MIN = 1;
 const PREVIEW_ZOOM_MAX = 8;
 const PREVIEW_ZOOM_FACTOR = 1.35; // multiplicative step per wheel tick
+const PREVIEW_KEYBOARD_PAN_STEP = 120;
 
 function applyPreviewZoom() {
     const transform = `translate(${previewZoom.tx}px, ${previewZoom.ty}px) scale(${previewZoom.scale})`;
@@ -490,6 +491,11 @@ function resetPreviewZoom() {
 function zoomPreviewBy(factor) {
     previewZoom.scale = clamp(previewZoom.scale * factor, PREVIEW_ZOOM_MIN, PREVIEW_ZOOM_MAX);
     if (previewZoom.scale === PREVIEW_ZOOM_MIN) { previewZoom.tx = 0; previewZoom.ty = 0; }
+    applyPreviewZoom();
+}
+
+function panPreviewVertically(deltaY) {
+    previewZoom.ty += deltaY;
     applyPreviewZoom();
 }
 
@@ -1066,6 +1072,14 @@ function setupKeyboardShortcuts() {
             if (activeItemId) confirmSave(activeItemId, 'replace');
         } else if (event.ctrlKey && event.code === 'Insert') {
             if (activeItemId) confirmSave(activeItemId, 'new');
+        } else if (event.ctrlKey && event.code === 'PageUp') {
+            zoomPreviewBy(PREVIEW_ZOOM_FACTOR);
+        } else if (event.ctrlKey && event.code === 'PageDown') {
+            zoomPreviewBy(1 / PREVIEW_ZOOM_FACTOR);
+        } else if (event.code === 'ArrowUp') {
+            panPreviewVertically(-PREVIEW_KEYBOARD_PAN_STEP);
+        } else if (event.code === 'ArrowDown') {
+            panPreviewVertically(PREVIEW_KEYBOARD_PAN_STEP);
         } else if (event.code === 'ArrowLeft') {
             stepActiveItem(-1);
         } else if (event.code === 'ArrowRight') {
