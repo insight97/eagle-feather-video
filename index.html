@@ -20,7 +20,7 @@
                 <details id="selection-help">
                     <summary>操作說明</summary>
                     <p class="hint">點擊選取單支；Ctrl/Cmd+點擊可加選；Shift+點擊可選取範圍；也可在空白處拖曳框選。</p>
-                    <p class="hint">快捷鍵：空白鍵播放／暫停、←/→ 切換影片、↑/↓ 上下移動預覽、Ctrl+←/→ 調整進度、Ctrl+↑/↓ 調整音量、Ctrl+\ 開始試壓、Ctrl+Enter 壓縮目前影片、Ctrl+PageUp 放大、Ctrl+PageDown 縮小、Delete 從清單移除、Ctrl+Delete 捨棄結果、Ctrl+End 覆蓋、Ctrl+Insert 新增。</p>
+                    <p class="hint">快捷鍵：空白鍵播放／暫停、←/→ 切換影片、↑/↓ 移動預覽、Ctrl+←/→ 調整進度、Ctrl+↑/↓ 調整音量、Ctrl+\ 測試壓縮、Ctrl+Enter 壓縮目前影片、Ctrl+PageUp/PageDown 縮放、Delete 移除、Ctrl+Delete 捨棄、Ctrl+End 覆蓋、Ctrl+Insert 新增。</p>
                     <p class="hint">中間預覽區並排顯示原始／壓縮後影片（可按右上角按鈕切換上下或左右比較），播放、暫停、拖曳進度條會同步；在預覽區滾動滑鼠滾輪可縮放，拖曳可平移，兩支影片同步縮放/平移。</p>
                     <p class="hint">外掛開啟時回 Eagle 再選其他影片、重新執行外掛，會把新選的影片加入下方清單，不會取代正在處理或還沒存檔的項目；壓縮途中可用「壓縮目前影片」或「壓縮全部」把新影片加入等待佇列。</p>
                 </details>
@@ -190,9 +190,9 @@
                 </details>
 
                 <div class="field">
-                    <button id="estimate-size-button" type="button">預估輸出大小（從目前預覽播放位置取樣）</button>
+                    <button id="estimate-size-button" type="button">測試壓縮</button>
                     <p class="hint" id="estimate-size-result"></p>
-                    <p class="hint">先在中間預覽區把原始影片播放/拖曳到想測試的畫面，再按這個按鈕：會從該位置擷取 6 秒實際試壓，完成後直接在預覽區顯示試壓片段可比對畫質，按「結束試壓比對」可返回。依實際編碼推算，不是單純數學估計；畫面內容變化大的影片實際結果可能有落差。</p>
+                    <p class="hint">從目前播放位置擷取 6 秒片段，測試畫質並預估輸出大小。結果可能因影片內容而有差異。</p>
                 </div>
 
                 <p class="hint">壓縮完成後會先在中間並排預覽原始與壓縮後影片（同步播放，可滾輪縮放／拖曳平移），再決定要新增為獨立項目還是覆蓋原始檔案。</p>
