@@ -34,7 +34,7 @@ let previewVideoResult = null; // ditto
 let previewZoom = { scale: 1, tx: 0, ty: 0 }; // shared by both panes -- one zoom/pan state, not per-video
 let previewSeeking = false; // true while the user is dragging the shared seek bar, so timeupdate doesn't fight the drag
 let previewMode = 'normal'; // 'normal' | 'sample' -- see enterSamplePreview()/exitSamplePreview()
-let currentSample = null; // { itemId, path, start, duration, hasAudio } while a sample-estimate preview is loaded
+let currentSample = null; // sample path/timeline/audio plus source format used by the loop strategy
 let previewPlayRequestId = 0; // invalidates async ready/seek waits when playback is paused or reloaded
 let previewPlayPending = false;
 let sampleLoopInProgress = false;
@@ -655,8 +655,17 @@ function prepareOriginalLoopBuffer() {
     const buffer = previewVideoOriginal === previewVideoOriginalPrimary
         ? previewVideoOriginalBuffer
         : previewVideoOriginalPrimary;
+    if (!shouldUseSampleLoopBuffer(currentSample)) {
+        buffer.removeAttribute('src');
+        buffer.load();
+        return;
+    }
     buffer.src = previewVideoOriginal.currentSrc || previewVideoOriginal.src;
     primeSampleOriginal(buffer);
+}
+
+function shouldUseSampleLoopBuffer(sample) {
+    return !!sample && String(sample.sourceExt || '').toLowerCase() !== 'webm';
 }
 
 function activatePreparedOriginalBuffer() {
@@ -1588,6 +1597,7 @@ async function estimateActiveItemSize() {
             start: result.sampleStart,
             duration: result.sampleDurationSec,
             hasAudio: settings.audioMode !== 'remove' && !!srcMeta.audioCodec,
+            sourceExt: item.ext,
         };
 
         const originalBytes = item.size;

@@ -437,6 +437,8 @@ class FFmpegClient {
             inputPath, outputPath: samplePath, durationSec, sourceAudioCodec, sourceAudioBitrateKbps,
         });
         const inputIndex = fullArgs.indexOf('-i');
+        const outputPath = fullArgs[fullArgs.length - 1];
+        const outputArgs = fullArgs.slice(inputIndex + 2, -1);
         const accurateSeekSec = Math.min(2, resolvedStart);
         const fastSeekSec = resolvedStart - accurateSeekSec;
         const sampleArgs = [
@@ -445,7 +447,9 @@ class FFmpegClient {
             ...fullArgs.slice(inputIndex, inputIndex + 2),
             ...(accurateSeekSec > 0 ? ['-ss', String(accurateSeekSec)] : []),
             '-t', String(sampleDurationSec),
-            ...fullArgs.slice(inputIndex + 2),
+            ...outputArgs,
+            '-threads', '2',
+            outputPath,
         ];
 
         try {

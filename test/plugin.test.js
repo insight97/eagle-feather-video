@@ -58,6 +58,7 @@ function loadPluginLogic() {
         waitForPreviewVideoReady,
         zoomPreviewBy,
         shouldLoopSampleResult,
+        shouldUseSampleLoopBuffer,
     };`, context);
     return { context, ...context.__testExports };
 }
@@ -351,4 +352,11 @@ test('sample loop ignores stale ended events after seeking back to the start', (
     assert.equal(shouldLoopSampleResult({ duration: 6, currentTime: 0, ended: false }), false);
     assert.equal(shouldLoopSampleResult({ duration: 6, currentTime: 5.97, ended: false }), true);
     assert.equal(shouldLoopSampleResult({ duration: 6, currentTime: 6, ended: true }), true);
+});
+
+test('sample loop avoids double-loading WebM sources', () => {
+    const { shouldUseSampleLoopBuffer } = loadPluginLogic();
+    assert.equal(shouldUseSampleLoopBuffer({ sourceExt: 'webm' }), false);
+    assert.equal(shouldUseSampleLoopBuffer({ sourceExt: 'WEBM' }), false);
+    assert.equal(shouldUseSampleLoopBuffer({ sourceExt: 'mp4' }), true);
 });
