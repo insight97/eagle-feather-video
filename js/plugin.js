@@ -1111,6 +1111,24 @@ function restorePanelWidths() {
     if (rightWidth) document.getElementById('right-panel').style.flex = `0 0 ${rightWidth}px`;
 }
 
+function setupSelectionHelp() {
+    const button = document.getElementById('selection-help-toggle');
+    const popover = document.getElementById('selection-help-popover');
+    const setOpen = (open) => {
+        popover.hidden = !open;
+        button.setAttribute('aria-expanded', String(open));
+    };
+
+    button.addEventListener('click', () => setOpen(popover.hidden));
+    document.addEventListener('click', (event) => {
+        if (popover.hidden || button.contains(event.target) || popover.contains(event.target)) return;
+        setOpen(false);
+    });
+    document.addEventListener('keydown', (event) => {
+        if (event.code === 'Escape' && !popover.hidden) setOpen(false);
+    });
+}
+
 // ---- keyboard shortcuts ----
 
 const PREVIEW_KEYBOARD_SEEK_STEP = 5;
@@ -1292,13 +1310,18 @@ function confirmSave(itemId, mode) {
                 }
                 const originalTags = tagTarget.tags || [];
                 if (!tagsEqual(originalTags, updatedTags)) {
-                    tagTarget.tags = updatedTags;
-                    try {
-                        await eagleSaveService.saveTags(tagTarget);
-                    } catch (err) {
-                        tagTarget.tags = originalTags;
-                        tagUpdateError = err;
+                    if (replacement.reconciled) {
+                        tagUpdateError = new Error('Eagle 剛完成覆蓋，請稍後重試標籤');
                         itemStateStore.setFailedTagUpdate(itemId, { item: tagTarget, tags: updatedTags });
+                    } else {
+                        tagTarget.tags = updatedTags;
+                        try {
+                            await eagleSaveService.saveTags(tagTarget);
+                        } catch (err) {
+                            tagTarget.tags = originalTags;
+                            tagUpdateError = err;
+                            itemStateStore.setFailedTagUpdate(itemId, { item: tagTarget, tags: updatedTags });
+                        }
                     }
                 }
             } else {
@@ -1905,6 +1928,7 @@ eagle.onPluginCreate(async (plugin) => {
     });
 
     setupMarqueeSelect(document.getElementById('left-panel'), document.getElementById('marquee-select'));
+    setupSelectionHelp();
     setupKeyboardShortcuts();
 
     document.getElementById('preview-actions').addEventListener('click', (event) => {

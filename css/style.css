@@ -126,6 +126,7 @@ html, body {
 
 #left-panel {
     flex: 0 0 260px;
+    position: relative;
 }
 
 #right-panel {
@@ -159,12 +160,107 @@ html, body {
 
 /* ---- left panel: video list ---- */
 
+.left-panel-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 10px;
+}
+
 #left-panel h3 {
-    margin: 0 0 10px;
+    margin: 0;
     font-size: 12px;
     color: #999;
     font-weight: 600;
     text-transform: uppercase;
+}
+
+#selection-help-toggle {
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 1px solid #444;
+    border-radius: 50%;
+    background: #292a2d;
+    color: #aaa;
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+#selection-help-toggle:hover,
+#selection-help-toggle[aria-expanded="true"] {
+    border-color: #5f83c7;
+    color: #8fb3ea;
+    background: #303746;
+}
+
+#selection-help-popover {
+    position: absolute;
+    top: 46px;
+    left: 14px;
+    z-index: 10;
+    width: min(310px, calc(100% - 28px));
+    max-height: min(420px, calc(100% - 60px));
+    overflow-y: auto;
+    padding: 12px;
+    background: #242528;
+    border: 1px solid #44464b;
+    border-radius: 4px;
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
+}
+
+#selection-help-popover section + section {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid #393a3e;
+}
+
+#selection-help-popover h4 {
+    margin: 0 0 8px;
+    color: #ddd;
+    font-size: 11px;
+    text-transform: uppercase;
+}
+
+#selection-help-popover dl {
+    margin: 0;
+}
+
+#selection-help-popover dl > div {
+    display: grid;
+    grid-template-columns: minmax(96px, 1fr) 1fr;
+    gap: 10px;
+    align-items: center;
+    min-height: 26px;
+}
+
+#selection-help-popover dt,
+#selection-help-popover dd {
+    margin: 0;
+    font-size: 11px;
+}
+
+#selection-help-popover dt {
+    color: #bbb;
+}
+
+#selection-help-popover dd {
+    color: #888;
+}
+
+#selection-help-popover kbd {
+    display: inline-block;
+    padding: 2px 5px;
+    border: 1px solid #4a4b4f;
+    border-bottom-color: #5c5d62;
+    border-radius: 3px;
+    background: #303134;
+    color: #ddd;
+    font-family: inherit;
+    font-size: 10px;
+    line-height: 1.2;
+    white-space: nowrap;
 }
 
 #batch-actions {
@@ -254,14 +350,12 @@ html, body {
     margin: 6px 0 0;
 }
 
-#selection-help,
 #advanced-options,
 #log-details {
     margin-bottom: 10px;
     font-size: 11px;
 }
 
-#selection-help summary,
 #advanced-options summary,
 #log-details summary {
     cursor: pointer;
@@ -269,13 +363,11 @@ html, body {
     user-select: none;
 }
 
-#selection-help summary:hover,
 #advanced-options summary:hover,
 #log-details summary:hover {
     color: #8fb3ea;
 }
 
-#selection-help[open] summary,
 #advanced-options[open] summary,
 #log-details[open] summary {
     margin-bottom: 8px;

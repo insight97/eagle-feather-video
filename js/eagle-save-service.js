@@ -1,9 +1,15 @@
 class EagleSaveService {
-    constructor(eagleApi, { timeoutMs = 30000, reconcileAttempts = 6, reconcileDelayMs = 500 } = {}) {
+    constructor(eagleApi, {
+        timeoutMs = 30000,
+        reconcileAttempts = 6,
+        reconcileDelayMs = 500,
+        statFile = (filePath) => require('fs').promises.stat(filePath),
+    } = {}) {
         this.eagle = eagleApi;
         this.timeoutMs = timeoutMs;
         this.reconcileAttempts = reconcileAttempts;
         this.reconcileDelayMs = reconcileDelayMs;
+        this.statFile = statFile;
     }
 
     withTimeout(promise, message) {
@@ -18,18 +24,17 @@ class EagleSaveService {
         return Promise.race([Promise.resolve(promise), timeout]).finally(() => clearTimeout(timer));
     }
 
-    async findReplacedItem(itemId, expectedSize) {
+    async verifyReplacedFile(filePath, expectedSize) {
         for (let attempt = 0; attempt < this.reconcileAttempts; attempt++) {
             try {
-                const result = await this.eagle.item.get({ id: itemId });
-                const item = Array.isArray(result) ? result[0] : result;
-                if (item && Number(item.size) === Number(expectedSize)) return item;
+                const stats = await this.statFile(filePath);
+                if (Number(stats.size) === Number(expectedSize)) return true;
             } catch (_) {
-                // Eagle can reject reads briefly while committing metadata.
+                // The old path can disappear briefly while Eagle swaps files.
             }
             await new Promise((resolve) => setTimeout(resolve, this.reconcileDelayMs));
         }
-        return null;
+        return false;
     }
 
     async replaceFile(item, outputPath, expectedSize, { onTimeout } = {}) {
@@ -40,9 +45,9 @@ class EagleSaveService {
         } catch (error) {
             if (error.code !== 'EAGLE_TIMEOUT') throw error;
             onTimeout?.();
-            const freshItem = await this.findReplacedItem(item.id, expectedSize);
-            if (!freshItem) throw new Error('Eagle 覆蓋逾時，且無法確認檔案是否已更新');
-            return { item: freshItem, reconciled: true };
+            const verified = await this.verifyReplacedFile(item.filePath, expectedSize);
+            if (!verified) throw new Error('Eagle 覆蓋逾時，且無法確認檔案是否已更新');
+            return { item, reconciled: true };
         }
     }
 

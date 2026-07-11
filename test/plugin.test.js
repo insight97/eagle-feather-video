@@ -145,12 +145,15 @@ test('withTimeout returns completed work and bounds stalled work', async () => {
     );
 });
 
-test('replacement reconciliation accepts only the expected Eagle file size', async () => {
-    const item = { id: 'video-1', size: 2048 };
-    const eagle = { item: { get: async ({ id }) => id === item.id ? [item] : [] } };
-    const service = new EagleSaveService(eagle, { reconcileAttempts: 1, reconcileDelayMs: 0 });
-    assert.equal(await service.findReplacedItem(item.id, 2048), item);
-    assert.equal(await service.findReplacedItem(item.id, 4096), null);
+test('replacement reconciliation checks the file system without querying Eagle', async () => {
+    const eagle = { item: { get: async () => { throw new Error('must not query Eagle'); } } };
+    const service = new EagleSaveService(eagle, {
+        reconcileAttempts: 1,
+        reconcileDelayMs: 0,
+        statFile: async () => ({ size: 2048 }),
+    });
+    assert.equal(await service.verifyReplacedFile('/library/video.webm', 2048), true);
+    assert.equal(await service.verifyReplacedFile('/library/video.webm', 4096), false);
 });
 
 test('replaceFile accepts legacy undefined success and rejects explicit false', async () => {
@@ -167,20 +170,24 @@ test('replaceFile accepts legacy undefined success and rejects explicit false', 
     );
 });
 
-test('replaceFile reconciles a timed-out call against fresh Eagle metadata', async () => {
-    const freshItem = { id: 'video-1', size: 4096 };
-    const eagle = { item: { get: async () => [freshItem] } };
+test('replaceFile reconciles a timed-out call against the replaced file', async () => {
+    const eagle = { item: {} };
     const service = new EagleSaveService(eagle, {
         timeoutMs: 5,
         reconcileAttempts: 1,
         reconcileDelayMs: 0,
+        statFile: async () => ({ size: 4096 }),
     });
-    const stalledItem = { id: freshItem.id, replaceFile: () => new Promise(() => {}) };
+    const stalledItem = {
+        id: 'video-1',
+        filePath: '/library/video.webm',
+        replaceFile: () => new Promise(() => {}),
+    };
     let timeoutReported = false;
     const result = await service.replaceFile(stalledItem, '/tmp/output.mp4', 4096, {
         onTimeout: () => { timeoutReported = true; },
     });
-    assert.equal(result.item, freshItem);
+    assert.equal(result.item, stalledItem);
     assert.equal(result.reconciled, true);
     assert.equal(timeoutReported, true);
 });
