@@ -25,11 +25,15 @@
                     <p class="hint">外掛開啟時回 Eagle 再選其他影片、重新執行外掛，會把新選的影片加入下方清單，不會取代正在處理或還沒存檔的項目；壓縮途中可用「壓縮目前影片」或「壓縮全部」把新影片加入等待佇列。</p>
                 </details>
                 <div id="batch-actions" hidden>
-                    <button id="select-all-button">全選</button>
-                    <span>已選取 <span id="selected-count">0</span> / <span id="pending-count">0</span> 支待確認</span>
-                    <button id="batch-new" disabled>新增選取</button>
-                    <button id="batch-replace" disabled>覆蓋選取</button>
-                    <button id="batch-discard" class="discard" disabled>捨棄選取</button>
+                    <div class="batch-toolbar-header">
+                        <button id="select-all-button">全選</button>
+                        <span>已選 <span id="selected-count">0</span> / 待確認 <span id="pending-count">0</span></span>
+                    </div>
+                    <div class="batch-toolbar-actions">
+                        <button id="batch-new" disabled>新增</button>
+                        <button id="batch-replace" disabled>覆蓋</button>
+                        <button id="batch-discard" class="discard" disabled>捨棄</button>
+                    </div>
                 </div>
                 <ul id="item-list"></ul>
                 <div id="marquee-select" hidden></div>
@@ -197,7 +201,6 @@
                     <p class="hint">從目前播放位置擷取 6 秒片段，測試畫質並預估輸出大小。結果可能因影片內容而有差異。</p>
                 </div>
 
-                <p class="hint">壓縮完成後，可預覽比較並選擇新增、覆蓋或捨棄。</p>
                 <p id="total-savings-result" hidden></p>
 
                 <div class="button-row">
@@ -207,7 +210,12 @@
                     <button id="cancel-button" hidden>全部取消</button>
                 </div>
 
-                <div id="log"></div>
+                <p class="hint">壓縮完成後，可預覽比較並選擇新增、覆蓋或捨棄。</p>
+
+                <details id="log-details">
+                    <summary>執行紀錄</summary>
+                    <div id="log"></div>
+                </details>
             </section>
         </main>
     </div>

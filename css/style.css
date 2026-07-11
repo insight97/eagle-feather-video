@@ -168,23 +168,41 @@ html, body {
 }
 
 #batch-actions {
+    display: block;
+    position: sticky;
+    top: 0;
+    z-index: 4;
+    margin-bottom: 10px;
+    padding: 8px;
+    background: #202124;
+    box-shadow: 0 5px 8px rgba(0, 0, 0, 0.22);
+    border-bottom: 1px solid #353535;
+    border-radius: 4px;
+    font-size: 12px;
+    color: #999;
+}
+
+.batch-toolbar-header,
+.batch-toolbar-actions {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
     gap: 6px;
-    margin-bottom: 10px;
-    padding: 8px 10px;
-    background: #223047;
-    border: 1px solid #2f4a72;
-    border-radius: 6px;
-    font-size: 12px;
-    color: #9fc0e8;
+}
+
+.batch-toolbar-header {
+    justify-content: space-between;
+    margin-bottom: 7px;
+    font-size: 11px;
+}
+
+.batch-toolbar-actions button {
+    flex: 1 1 0;
 }
 
 #batch-actions button {
-    background: #2f4a72;
-    border: 1px solid #3d5f8f;
-    color: #dceaff;
+    background: #303134;
+    border: 1px solid #45464a;
+    color: #ddd;
     padding: 5px 10px;
     border-radius: 4px;
     font-size: 11px;
@@ -192,7 +210,21 @@ html, body {
 }
 
 #batch-actions button:hover {
-    background: #375982;
+    background: #3a3b3f;
+}
+
+#select-all-button {
+    padding: 4px 8px !important;
+}
+
+#batch-replace {
+    background: #3f6fd1 !important;
+    border-color: #4f7dde !important;
+    color: #fff !important;
+}
+
+#batch-replace:not(:disabled):hover {
+    background: #3560b8 !important;
 }
 
 #batch-actions button:disabled {
@@ -208,6 +240,10 @@ html, body {
     color: #e57373;
 }
 
+#batch-actions button.discard {
+    margin-left: 8px;
+}
+
 #batch-actions button.discard:hover,
 .item-actions button.discard:hover {
     background: #a33;
@@ -219,25 +255,29 @@ html, body {
 }
 
 #selection-help,
-#advanced-options {
+#advanced-options,
+#log-details {
     margin-bottom: 10px;
     font-size: 11px;
 }
 
 #selection-help summary,
-#advanced-options summary {
+#advanced-options summary,
+#log-details summary {
     cursor: pointer;
     color: #6a94d8;
     user-select: none;
 }
 
 #selection-help summary:hover,
-#advanced-options summary:hover {
+#advanced-options summary:hover,
+#log-details summary:hover {
     color: #8fb3ea;
 }
 
 #selection-help[open] summary,
-#advanced-options[open] summary {
+#advanced-options[open] summary,
+#log-details[open] summary {
     margin-bottom: 8px;
 }
 
@@ -692,7 +732,7 @@ html, body {
 }
 
 #log {
-    flex: 1;
+    max-height: 180px;
     overflow-y: auto;
     font-size: 11px;
     color: #999;
