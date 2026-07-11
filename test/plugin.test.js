@@ -41,6 +41,8 @@ function loadPluginLogic() {
         cancelPendingVideoReadyWaits,
         currentPreviewWindow,
         getPreviewZoom: () => ({ ...previewZoom }),
+        presentFirstPreviewFrame,
+        primeFirstPreviewFrame,
         seekPreviewTo,
         setPreviewTestState: (state) => {
             previewMode = state.mode || 'normal';
@@ -287,6 +289,44 @@ test('preview timeline switches between full video and sample windows', () => {
         result,
     });
     assert.deepEqual({ ...currentPreviewWindow() }, { start: 30, duration: 6 });
+});
+
+test('preview primes a near-zero seek so Chromium paints the first frame', () => {
+    const { primeFirstPreviewFrame } = loadPluginLogic();
+    const video = fakeVideo({ duration: 60, currentTime: 0 });
+    primeFirstPreviewFrame(video);
+    assert.equal(video.currentTime, 0.01);
+
+    const shortVideo = fakeVideo({ duration: 0.01, currentTime: 0 });
+    primeFirstPreviewFrame(shortVideo);
+    assert.equal(shortVideo.currentTime, 0.005);
+});
+
+test('preview briefly plays muted until Chromium presents the first frame', async () => {
+    const { context, presentFirstPreviewFrame, setPreviewTestState } = loadPluginLogic();
+    const playButton = { dataset: {}, setAttribute() {}, title: '' };
+    context.document = { getElementById: () => playButton };
+    let playCalls = 0;
+    const video = fakeVideo({
+        muted: false,
+        paused: true,
+        play() {
+            playCalls++;
+            this.paused = false;
+            return Promise.resolve();
+        },
+        pause() { this.paused = true; },
+        requestVideoFrameCallback(callback) {
+            setTimeout(callback, 0);
+            return 1;
+        },
+        cancelVideoFrameCallback() {},
+    });
+    setPreviewTestState({ primary: video, buffer: fakeVideo(), result: fakeVideo() });
+    await presentFirstPreviewFrame(video);
+    assert.equal(playCalls, 1);
+    assert.equal(video.paused, true);
+    assert.equal(video.muted, false);
 });
 
 test('preview timeline falls back to probed duration for WebM Infinity metadata', () => {

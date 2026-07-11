@@ -40,6 +40,7 @@ let previewPlayPending = false;
 let sampleLoopInProgress = false;
 let cancelPendingFrameWait = null;
 let pendingVideoReadyCancels = new Set();
+let previewFramePriming = false;
 
 function fileUrlFor(localPath) {
     return require('url').pathToFileURL(localPath).href;
@@ -637,6 +638,32 @@ function setVideoTime(video, seconds, tolerance = 0.001) {
     if (Math.abs(video.currentTime - seconds) > tolerance) video.currentTime = seconds;
 }
 
+function primeFirstPreviewFrame(video) {
+    const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0.02;
+    const firstFrameTime = Math.min(0.01, duration / 2);
+    try {
+        if (video.currentTime < firstFrameTime) video.currentTime = firstFrameTime;
+    } catch (_) {
+        // Some unindexed WebM files reject seeking until more data is loaded.
+    }
+}
+
+async function presentFirstPreviewFrame(video) {
+    if (!video.paused || previewFramePriming) return;
+    const wasMuted = video.muted;
+    previewFramePriming = true;
+    video.muted = true;
+    try {
+        await video.play();
+        await waitForPresentedVideoFrame(video);
+        video.pause();
+    } finally {
+        video.muted = wasMuted;
+        previewFramePriming = false;
+        updatePreviewPlayPauseIcon();
+    }
+}
+
 function primeSampleOriginal(video) {
     if (!video || !currentSample) return;
     const sample = currentSample;
@@ -1034,9 +1061,14 @@ function renderActivePreview() {
         document.getElementById('preview-seek').disabled = true;
         metaOriginal.textContent = '瀏覽器不支援此影片格式';
     };
+    previewVideoOriginalPrimary.onloadedmetadata = () => {
+        if (activeItemId !== requestedItemId) return;
+        primeFirstPreviewFrame(previewVideoOriginalPrimary);
+    };
     previewVideoOriginalPrimary.onloadeddata = () => {
         if (activeItemId !== requestedItemId) return;
         originalPlaceholder.hidden = true;
+        presentFirstPreviewFrame(previewVideoOriginalPrimary).catch(() => {});
     };
     previewVideoOriginalPrimary.src = fileUrlFor(item.filePath);
     previewVideoOriginalBuffer.removeAttribute('src');
@@ -1945,11 +1977,13 @@ eagle.onPluginCreate(async (plugin) => {
     originalPreviewVideos().forEach((video) => {
         video.addEventListener('play', () => {
             if (video !== previewVideoOriginal) return;
+            if (previewFramePriming) return;
             updatePreviewPlayPauseIcon();
             startPreviewSyncLoop();
         });
         video.addEventListener('pause', () => {
             if (video !== previewVideoOriginal) return;
+            if (previewFramePriming) return;
             updatePreviewPlayPauseIcon();
             stopPreviewSyncLoop();
         });
