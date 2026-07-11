@@ -1106,9 +1106,9 @@ function setupKeyboardShortcuts() {
         } else if (event.ctrlKey && event.code === 'PageDown') {
             zoomPreviewBy(1 / PREVIEW_ZOOM_FACTOR);
         } else if (event.code === 'ArrowUp') {
-            panPreviewVertically(-PREVIEW_KEYBOARD_PAN_STEP);
-        } else if (event.code === 'ArrowDown') {
             panPreviewVertically(PREVIEW_KEYBOARD_PAN_STEP);
+        } else if (event.code === 'ArrowDown') {
+            panPreviewVertically(-PREVIEW_KEYBOARD_PAN_STEP);
         } else if (event.code === 'ArrowLeft') {
             stepActiveItem(-1);
         } else if (event.code === 'ArrowRight') {
