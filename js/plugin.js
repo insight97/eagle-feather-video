@@ -448,6 +448,16 @@ function formatBytes(bytes) {
     return `${value.toFixed(1)} ${units[unitIndex]}`;
 }
 
+function calculateSizeChange(before, after) {
+    if (!(before > 0) || !(after >= 0)) return null;
+    const difference = Math.abs(before - after);
+    return {
+        isLarger: after > before,
+        difference,
+        percent: difference / before * 100,
+    };
+}
+
 // Floor (not round) so a ticking playback clock doesn't flicker back a
 // second on float jitter; '0:00' fallback covers both "not loaded yet" (0)
 // and invalid input, so callers don't need their own guard for either.
@@ -1062,14 +1072,11 @@ function renderActivePreview() {
     if (result && result.srcMeta && result.outMeta) {
         const before = result.srcMeta.sizeBytes ?? item.size;
         const after = result.outMeta.sizeBytes;
-        const isLarger = before > 0 && after > before;
-        const changedPct = before > 0
-            ? (100 * Math.abs(1 - after / before)).toFixed(1)
-            : null;
+        const sizeChange = calculateSizeChange(before, after);
         compare.hidden = false;
-        compare.classList.toggle('larger', isLarger);
-        compare.textContent = changedPct !== null
-            ? `${formatBytes(before)} → ${formatBytes(after)}（${isLarger ? '增加' : '省下'} ${changedPct}%）`
+        compare.classList.toggle('larger', !!sizeChange?.isLarger);
+        compare.textContent = sizeChange
+            ? `${formatBytes(before)} → ${formatBytes(after)}（${sizeChange.isLarger ? '增加' : '省下'} ${sizeChange.percent.toFixed(1)}%）`
             : `${formatBytes(before)} → ${formatBytes(after)}`;
     } else {
         compare.hidden = true;
@@ -1673,12 +1680,9 @@ async function estimateActiveItemSize() {
         };
 
         const originalBytes = item.size;
-        const isLarger = originalBytes > 0 && result.estimatedBytes > originalBytes;
-        const changedPct = originalBytes > 0
-            ? (100 * Math.abs(1 - result.estimatedBytes / originalBytes)).toFixed(1)
-            : null;
-        setEstimateResult(item.id, changedPct !== null
-            ? `預估輸出：約 ${formatBytes(result.estimatedBytes)}（${isLarger ? '增加' : '省下'} ${changedPct}%）`
+        const sizeChange = calculateSizeChange(originalBytes, result.estimatedBytes);
+        setEstimateResult(item.id, sizeChange
+            ? `預估輸出：約 ${formatBytes(result.estimatedBytes)}（${sizeChange.isLarger ? '增加' : '省下'} ${sizeChange.percent.toFixed(1)}%）`
             : `預估輸出：約 ${formatBytes(result.estimatedBytes)}`);
 
         enterSamplePreview();
@@ -1781,11 +1785,9 @@ function showTotalSavingsSummary() {
         return;
     }
 
-    const isLarger = outputBytes > originalBytes;
-    const difference = Math.abs(originalBytes - outputBytes);
-    const percent = (difference / originalBytes * 100).toFixed(1);
-    summary.textContent = `${count} 支影片預計${isLarger ? '增加' : '省下'} ${formatBytes(difference)}（${percent}%）`;
-    summary.classList.toggle('larger', isLarger);
+    const sizeChange = calculateSizeChange(originalBytes, outputBytes);
+    summary.textContent = `${count} 支影片預計${sizeChange.isLarger ? '增加' : '省下'} ${formatBytes(sizeChange.difference)}（${sizeChange.percent.toFixed(1)}%）`;
+    summary.classList.toggle('larger', sizeChange.isLarger);
     summary.hidden = false;
 }
 
