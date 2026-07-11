@@ -70,6 +70,21 @@ html, body {
     min-height: 1.5em; /* keeps the layout from jumping when this fills in after a click */
 }
 
+#estimate-size-result.larger {
+    color: #ef5350;
+}
+
+#total-savings-result {
+    margin: 0;
+    color: #81c784;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+
+#total-savings-result.larger {
+    color: #ef5350;
+}
+
 #ffmpeg-bar button {
     padding: 5px 10px;
 }
@@ -512,6 +527,10 @@ html, body {
     font-size: 12px;
     color: #81c784;
     font-variant-numeric: tabular-nums;
+}
+
+#preview-compare.larger {
+    color: #ef5350;
 }
 
 #preview-actions {

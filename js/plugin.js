@@ -900,7 +900,11 @@ function updateSampleButtonState() {
 function setEstimateResult(itemId, text) {
     if (text) estimateResults.set(itemId, text);
     else estimateResults.delete(itemId);
-    if (activeItemId === itemId) document.getElementById('estimate-size-result').textContent = text;
+    if (activeItemId === itemId) {
+        const result = document.getElementById('estimate-size-result');
+        result.textContent = text;
+        result.classList.toggle('larger', text.includes('（增加'));
+    }
 }
 
 // Swaps the result pane to show the just-encoded sample clip instead of a
@@ -971,6 +975,7 @@ function renderActivePreview() {
     const item = selectedItems.find((it) => it.id === activeItemId);
     if (!item) {
         document.getElementById('estimate-size-result').textContent = '';
+        document.getElementById('estimate-size-result').classList.remove('larger');
         title.textContent = '選擇左側影片以預覽';
         emptyPlaceholder.hidden = false;
         originalPane.hidden = true;
@@ -986,7 +991,9 @@ function renderActivePreview() {
         return;
     }
 
-    document.getElementById('estimate-size-result').textContent = estimateResults.get(item.id) || '';
+    const estimateText = estimateResults.get(item.id) || '';
+    document.getElementById('estimate-size-result').textContent = estimateText;
+    document.getElementById('estimate-size-result').classList.toggle('larger', estimateText.includes('（增加'));
 
     const pending = pendingResults.get(item.id);
     const saved = savedPreviews.get(item.id);
@@ -1055,13 +1062,18 @@ function renderActivePreview() {
     if (result && result.srcMeta && result.outMeta) {
         const before = result.srcMeta.sizeBytes ?? item.size;
         const after = result.outMeta.sizeBytes;
-        const savedPct = before > 0 ? (100 * (1 - after / before)).toFixed(1) : null;
+        const isLarger = before > 0 && after > before;
+        const changedPct = before > 0
+            ? (100 * Math.abs(1 - after / before)).toFixed(1)
+            : null;
         compare.hidden = false;
-        compare.textContent = savedPct !== null
-            ? `${formatBytes(before)} → ${formatBytes(after)}（省下 ${savedPct}%）`
+        compare.classList.toggle('larger', isLarger);
+        compare.textContent = changedPct !== null
+            ? `${formatBytes(before)} → ${formatBytes(after)}（${isLarger ? '增加' : '省下'} ${changedPct}%）`
             : `${formatBytes(before)} → ${formatBytes(after)}`;
     } else {
         compare.hidden = true;
+        compare.classList.remove('larger');
     }
 }
 
@@ -1661,9 +1673,12 @@ async function estimateActiveItemSize() {
         };
 
         const originalBytes = item.size;
-        const savedPct = originalBytes > 0 ? (100 * (1 - result.estimatedBytes / originalBytes)).toFixed(1) : null;
-        setEstimateResult(item.id, savedPct !== null
-            ? `預估輸出：約 ${formatBytes(result.estimatedBytes)}（原始 ${formatBytes(originalBytes)}，約省下 ${savedPct}%）`
+        const isLarger = originalBytes > 0 && result.estimatedBytes > originalBytes;
+        const changedPct = originalBytes > 0
+            ? (100 * Math.abs(1 - result.estimatedBytes / originalBytes)).toFixed(1)
+            : null;
+        setEstimateResult(item.id, changedPct !== null
+            ? `預估輸出：約 ${formatBytes(result.estimatedBytes)}（${isLarger ? '增加' : '省下'} ${changedPct}%）`
             : `預估輸出：約 ${formatBytes(result.estimatedBytes)}`);
 
         enterSamplePreview();
@@ -1738,20 +1753,53 @@ async function compressOneItem(item, settings, signal) {
 
 function ensureCompressionSession() {
     if (activeBatchPromise) return;
+    document.getElementById('total-savings-result').hidden = true;
     currentAbortController = new AbortController();
     activeBatchPromise = new Promise((resolve) => { resolveActiveBatch = resolve; });
     setBatchRunningUI(true);
 }
 
+function showTotalSavingsSummary() {
+    const results = new Map(savedPreviews);
+    for (const [itemId, pending] of pendingResults) results.set(itemId, pending);
+
+    let originalBytes = 0;
+    let outputBytes = 0;
+    let count = 0;
+    for (const result of results.values()) {
+        const before = Number(result.srcMeta?.sizeBytes);
+        const after = Number(result.outMeta?.sizeBytes);
+        if (!(before > 0) || !(after >= 0)) continue;
+        originalBytes += before;
+        outputBytes += after;
+        count++;
+    }
+
+    const summary = document.getElementById('total-savings-result');
+    if (count === 0 || originalBytes <= 0) {
+        summary.hidden = true;
+        return;
+    }
+
+    const isLarger = outputBytes > originalBytes;
+    const difference = Math.abs(originalBytes - outputBytes);
+    const percent = (difference / originalBytes * 100).toFixed(1);
+    summary.textContent = `${count} 支影片預計${isLarger ? '增加' : '省下'} ${formatBytes(difference)}（${percent}%）`;
+    summary.classList.toggle('larger', isLarger);
+    summary.hidden = false;
+}
+
 function finishCompressionSession() {
     if (!activeBatchPromise || compressionQueue.length > 0 || runningCompressionTasks.size > 0) return;
     const resolve = resolveActiveBatch;
+    const wasCancelled = currentAbortController?.signal.aborted;
     currentAbortController = null;
     activeBatchPromise = null;
     resolveActiveBatch = null;
     compressionCancelling = false;
     setBatchRunningUI(false);
     updateStartButtonState();
+    if (!wasCancelled) showTotalSavingsSummary();
     resolve?.();
 }
 
