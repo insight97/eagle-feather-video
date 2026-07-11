@@ -430,9 +430,12 @@ html, body {
     font-size: 10px;
 }
 
+#preview-original-placeholder,
 #preview-result-placeholder {
     color: #666;
     font-size: 12px;
+    padding: 16px;
+    text-align: center;
 }
 
 #preview-controls {

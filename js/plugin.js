@@ -931,6 +931,7 @@ function renderActivePreview() {
     const emptyPlaceholder = document.getElementById('preview-empty-placeholder');
     const originalPane = document.getElementById('preview-pane-original');
     const resultPane = document.getElementById('preview-pane-result');
+    const originalPlaceholder = document.getElementById('preview-original-placeholder');
     const resultPlaceholder = document.getElementById('preview-result-placeholder');
     const controls = document.getElementById('preview-controls');
     const compare = document.getElementById('preview-compare');
@@ -948,6 +949,7 @@ function renderActivePreview() {
         title.textContent = '選擇左側影片以預覽';
         emptyPlaceholder.hidden = false;
         originalPane.hidden = true;
+        originalPlaceholder.hidden = true;
         resultPane.hidden = true;
         controls.hidden = true;
         compare.hidden = true;
@@ -979,6 +981,23 @@ function renderActivePreview() {
     document.getElementById('preview-time').textContent = '0:00 / 0:00';
     updatePreviewPlayPauseIcon();
 
+    originalPlaceholder.hidden = true;
+    previewVideoOriginalPrimary.hidden = false;
+    document.getElementById('preview-play-pause').disabled = false;
+    document.getElementById('preview-seek').disabled = false;
+    previewVideoOriginalPrimary.onerror = () => {
+        if (activeItemId !== requestedItemId) return;
+        pausePreviewPlayback();
+        previewVideoOriginalPrimary.hidden = true;
+        originalPlaceholder.hidden = false;
+        document.getElementById('preview-play-pause').disabled = true;
+        document.getElementById('preview-seek').disabled = true;
+        metaOriginal.textContent = '瀏覽器不支援此影片格式';
+    };
+    previewVideoOriginalPrimary.onloadeddata = () => {
+        if (activeItemId !== requestedItemId) return;
+        originalPlaceholder.hidden = true;
+    };
     previewVideoOriginalPrimary.src = fileUrlFor(item.filePath);
     previewVideoOriginalBuffer.removeAttribute('src');
     metaOriginal.textContent = '讀取中...';
