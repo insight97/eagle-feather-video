@@ -1004,8 +1004,23 @@ function restorePanelWidths() {
 
 // ---- keyboard shortcuts ----
 
+const PREVIEW_KEYBOARD_SEEK_STEP = 5;
+const PREVIEW_KEYBOARD_VOLUME_STEP = 0.1;
+
 function isTypingTarget(el) {
     return el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA';
+}
+
+function seekPreviewBy(deltaSeconds) {
+    const { start, duration } = currentPreviewWindow();
+    if (duration <= 0) return;
+    seekPreviewTo(clamp(previewVideoOriginal.currentTime + deltaSeconds, start, start + duration));
+    handlePreviewTimeUpdate();
+}
+
+function adjustPreviewVolume(delta) {
+    const volume = clamp(previewVideoResult.volume + delta, 0, 1);
+    [...originalPreviewVideos(), previewVideoResult].forEach((video) => { video.volume = volume; });
 }
 
 function removeSelectedItemsFromList() {
@@ -1064,7 +1079,21 @@ function setupKeyboardShortcuts() {
     document.addEventListener('keydown', (event) => {
         if (isTypingTarget(event.target)) return;
 
-        if (event.ctrlKey && event.code === 'Delete') {
+        if (event.code === 'Space') {
+            if (!event.repeat) togglePreviewPlayPause();
+        } else if (event.ctrlKey && event.code === 'ArrowLeft') {
+            seekPreviewBy(-PREVIEW_KEYBOARD_SEEK_STEP);
+        } else if (event.ctrlKey && event.code === 'ArrowRight') {
+            seekPreviewBy(PREVIEW_KEYBOARD_SEEK_STEP);
+        } else if (event.ctrlKey && event.code === 'ArrowUp') {
+            adjustPreviewVolume(PREVIEW_KEYBOARD_VOLUME_STEP);
+        } else if (event.ctrlKey && event.code === 'ArrowDown') {
+            adjustPreviewVolume(-PREVIEW_KEYBOARD_VOLUME_STEP);
+        } else if (event.ctrlKey && event.code === 'Backslash') {
+            document.getElementById('estimate-size-button').click();
+        } else if (event.ctrlKey && event.code === 'Enter') {
+            document.getElementById('start-active-button').click();
+        } else if (event.ctrlKey && event.code === 'Delete') {
             if (activeItemId) handleDiscardClick(activeItemId);
         } else if (event.code === 'Delete') {
             removeSelectedItemsFromList();
