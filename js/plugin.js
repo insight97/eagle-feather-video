@@ -1111,6 +1111,7 @@ function seekPreviewBy(deltaSeconds) {
 function adjustPreviewVolume(delta) {
     const volume = clamp(previewVideoResult.volume + delta, 0, 1);
     [...originalPreviewVideos(), previewVideoResult].forEach((video) => { video.volume = volume; });
+    document.getElementById('preview-volume').textContent = `音量 ${Math.round(volume * 100)}%`;
 }
 
 function removeSelectedItemsFromList() {

@@ -492,11 +492,17 @@ html, body {
     flex: 1;
 }
 
+#preview-volume,
 #preview-time {
     flex: 0 0 auto;
     font-size: 11px;
     color: #999;
     font-variant-numeric: tabular-nums;
+}
+
+#preview-volume {
+    width: 58px;
+    text-align: right;
 }
 
 #preview-compare {
