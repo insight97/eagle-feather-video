@@ -21,6 +21,7 @@ let activeSavePromises = new Map(); // itemId -> in-flight Eagle add/replace pro
 let pendingResults = new Map(); // itemId -> { item, path, srcMeta, outMeta }, awaiting a save/discard decision
 let savedPreviews = new Map(); // itemId -> { path, srcMeta, outMeta }, already saved but kept around so the preview can still show it
 let probeCache = new Map(); // itemId -> Promise<srcMeta>, memoized ffprobe of the *original* file
+let estimateResults = new Map(); // itemId -> latest size-estimate status/result text
 let itemRows = new Map(); // itemId -> <li> element, grown via appendItemRows() as new items are queued
 let selectedForBulk = new Set(); // itemIds selected via click/ctrl+click/shift+click
 let selectionAnchorId = null; // last non-shift click, range base for shift+click
@@ -835,6 +836,18 @@ function discardCurrentSample() {
     currentSample = null;
 }
 
+function updateSampleButtonState() {
+    const button = document.getElementById('estimate-size-button');
+    button.textContent = previewMode === 'sample' ? '結束測試比對' : '測試壓縮';
+    button.disabled = !!currentEstimateAbortController;
+}
+
+function setEstimateResult(itemId, text) {
+    if (text) estimateResults.set(itemId, text);
+    else estimateResults.delete(itemId);
+    if (activeItemId === itemId) document.getElementById('estimate-size-result').textContent = text;
+}
+
 // Swaps the result pane to show the just-encoded sample clip instead of a
 // real compression result, and constrains the seek bar to just that slice
 // (see currentPreviewWindow()). Not a "pending result" -- there's nothing
@@ -845,8 +858,7 @@ function enterSamplePreview() {
 
     const item = selectedItems.find((it) => it.id === activeItemId);
     document.getElementById('preview-title').textContent = item ? `${item.name}.${item.ext}（試壓片段比對中）` : '';
-    document.getElementById('exit-sample-preview').hidden = false;
-    document.getElementById('estimate-size-button').disabled = true;
+    updateSampleButtonState();
     document.getElementById('preview-actions').hidden = true;
     document.getElementById('preview-compare').hidden = true;
     document.getElementById('preview-tag-result').textContent = '試壓片段';
@@ -866,8 +878,7 @@ function enterSamplePreview() {
 
 function resetSampleMode() {
     previewMode = 'normal';
-    document.getElementById('exit-sample-preview').hidden = true;
-    document.getElementById('estimate-size-button').disabled = !!currentEstimateAbortController;
+    updateSampleButtonState();
     discardCurrentSample();
 }
 
@@ -902,6 +913,7 @@ function renderActivePreview() {
 
     const item = selectedItems.find((it) => it.id === activeItemId);
     if (!item) {
+        document.getElementById('estimate-size-result').textContent = '';
         title.textContent = '選擇左側影片以預覽';
         emptyPlaceholder.hidden = false;
         originalPane.hidden = true;
@@ -914,6 +926,8 @@ function renderActivePreview() {
         previewResultAvailable = false;
         return;
     }
+
+    document.getElementById('estimate-size-result').textContent = estimateResults.get(item.id) || '';
 
     const pending = pendingResults.get(item.id);
     const saved = savedPreviews.get(item.id);
@@ -1054,6 +1068,7 @@ function removeSelectedItemsFromList() {
         if (saved) deleteTempFile(saved.path);
         savedPreviews.delete(itemId);
         probeCache.delete(itemId);
+        estimateResults.delete(itemId);
         selectedForBulk.delete(itemId);
         getItemRow(itemId)?.remove();
         itemRows.delete(itemId);
@@ -1359,7 +1374,7 @@ function setBatchRunningUI(running) {
     cancelButton.hidden = !running;
     cancelSelectedButton.hidden = !running;
     updateCancelButtonsState();
-    document.getElementById('estimate-size-button').disabled = !!currentEstimateAbortController || previewMode === 'sample';
+    updateSampleButtonState();
 }
 
 // Shared by startBatch and estimateActiveItemSize -- both need the same
@@ -1424,18 +1439,18 @@ async function estimateActiveItemSize() {
         return;
     }
     if (!ffmpegReady) {
-        resultEl.textContent = 'FFmpeg 尚未安裝';
+        setEstimateResult(item.id, 'FFmpeg 尚未安裝');
         return;
     }
     const settings = readSettingsSnapshot();
     const settingsError = validateSettingsOrGetError(settings);
     if (settingsError) {
-        resultEl.textContent = settingsError;
+        setEstimateResult(item.id, settingsError);
         return;
     }
 
     button.disabled = true;
-    resultEl.textContent = '取樣預估中...（擷取片段試壓）';
+    setEstimateResult(item.id, '取樣預估中...（擷取片段試壓）');
     currentEstimateAbortController = new AbortController();
     updateStartButtonState();
     // Sample from wherever the user currently has the original scrubbed to
@@ -1458,6 +1473,7 @@ async function estimateActiveItemSize() {
             // Selection moved on while this was running -- the sample no
             // longer corresponds to what's on screen, so just discard it.
             deleteTempFile(result.samplePath);
+            setEstimateResult(item.id, '');
             return;
         }
 
@@ -1466,19 +1482,16 @@ async function estimateActiveItemSize() {
 
         const originalBytes = item.size;
         const savedPct = originalBytes > 0 ? (100 * (1 - result.estimatedBytes / originalBytes)).toFixed(1) : null;
-        resultEl.textContent = savedPct !== null
+        setEstimateResult(item.id, savedPct !== null
             ? `預估輸出：約 ${formatBytes(result.estimatedBytes)}（原始 ${formatBytes(originalBytes)}，約省下 ${savedPct}%）`
-            : `預估輸出：約 ${formatBytes(result.estimatedBytes)}`;
+            : `預估輸出：約 ${formatBytes(result.estimatedBytes)}`);
 
         enterSamplePreview();
     } catch (err) {
-        resultEl.textContent = err.cancelled ? '已取消' : `預估失敗：${err.message}`;
+        setEstimateResult(item.id, err.cancelled ? '已取消' : `預估失敗：${err.message}`);
     } finally {
-        // enterSamplePreview() disables this button on success (stays
-        // disabled until the user exits sample mode); only re-enable here
-        // for the failure/abort/stale-selection paths that didn't reach it.
-        if (previewMode !== 'sample') button.disabled = false;
         currentEstimateAbortController = null;
+        updateSampleButtonState();
         updateStartButtonState();
     }
 }
@@ -1672,7 +1685,6 @@ eagle.onPluginCreate(async (plugin) => {
     updateConditionalFieldVisibility();
     applyPreviewLayout(localStorage.getItem(STORAGE_KEY_PREVIEW_LAYOUT) || 'column');
     document.getElementById('preview-layout-toggle').addEventListener('click', togglePreviewLayout);
-    document.getElementById('exit-sample-preview').addEventListener('click', exitSamplePreview);
 
     document.getElementById('install-ffmpeg').addEventListener('click', async () => {
         document.getElementById('install-ffmpeg').disabled = true;
@@ -1696,6 +1708,10 @@ eagle.onPluginCreate(async (plugin) => {
     document.getElementById('cancel-button').addEventListener('click', cancelBatch);
     document.getElementById('cancel-selected-button').addEventListener('click', cancelSelectedCompression);
     document.getElementById('estimate-size-button').addEventListener('click', () => {
+        if (previewMode === 'sample') {
+            exitSamplePreview();
+            return;
+        }
         activeEstimatePromise = estimateActiveItemSize().finally(() => { activeEstimatePromise = null; });
     });
     document.getElementById('crf-range').addEventListener('input', updateCrfValueLabel);
