@@ -5,6 +5,7 @@ const STORAGE_KEY_PREVIEW_LAYOUT = 'video-compressor:previewLayout';
 
 const ffmpegClient = new FFmpegClient();
 const eagleSaveService = new EagleSaveService(eagle);
+const itemStateStore = new ItemStateStore();
 
 let ffmpegReady = false;
 let selectedItems = [];
@@ -20,9 +21,6 @@ let currentEstimateAbortController = null;
 let activeEstimatePromise = null;
 let activeSavePromises = new Map(); // itemId -> in-flight Eagle add/replace promise
 let bulkActionInProgress = false;
-let pendingResults = new Map(); // itemId -> { item, path, srcMeta, outMeta }, awaiting a save/discard decision
-let savedPreviews = new Map(); // itemId -> { path, srcMeta, outMeta }, already saved but kept around so the preview can still show it
-let failedTagUpdates = new Map(); // itemId -> { item, tags }, retry without replacing the video again
 let probeCache = new Map(); // itemId -> Promise<srcMeta>, memoized ffprobe of the *original* file
 let estimateResults = new Map(); // itemId -> latest size-estimate status/result text
 let itemRows = new Map(); // itemId -> <li> element, grown via appendItemRows() as new items are queued
@@ -66,9 +64,8 @@ function getItemRow(itemId) {
 }
 
 function discardPendingResult(itemId) {
-    const pending = pendingResults.get(itemId);
+    const pending = itemStateStore.discardPending(itemId);
     if (!pending) return;
-    pendingResults.delete(itemId);
     deleteTempFile(pending.path);
 }
 
@@ -175,10 +172,7 @@ function setupMarqueeSelect(panelEl, marqueeEl) {
 }
 
 function clearAllTempPreviews() {
-    // Deleting the current key mid-iteration is well-defined for Map, no copy needed.
-    for (const itemId of pendingResults.keys()) discardPendingResult(itemId);
-    for (const saved of savedPreviews.values()) deleteTempFile(saved.path);
-    savedPreviews.clear();
+    for (const result of itemStateStore.clearResults()) deleteTempFile(result.path);
     updateBatchActionsVisibility();
 }
 
@@ -190,13 +184,14 @@ function setBatchButtonsDisabled(disabled) {
 
 function updateBatchActionsVisibility() {
     const bar = document.getElementById('batch-actions');
-    bar.hidden = pendingResults.size === 0;
-    document.getElementById('pending-count').textContent = pendingResults.size;
+    const pendingCount = itemStateStore.pendingCount();
+    bar.hidden = pendingCount === 0;
+    document.getElementById('pending-count').textContent = pendingCount;
 
     itemRows.forEach((li, id) => li.classList.toggle('bulk-selected', selectedForBulk.has(id)));
 
     const actionableCount = Array.from(selectedForBulk)
-        .filter((id) => pendingResults.has(id) && !activeSavePromises.has(id)).length;
+        .filter((id) => itemStateStore.hasPending(id) && !activeSavePromises.has(id)).length;
     document.getElementById('selected-count').textContent = actionableCount;
     setBatchButtonsDisabled(bulkActionInProgress || actionableCount === 0);
 
@@ -215,7 +210,7 @@ function updateBatchActionsVisibility() {
 async function applyBulkAction(mode) {
     if (bulkActionInProgress) return;
     const itemIds = Array.from(selectedForBulk)
-        .filter((id) => pendingResults.has(id) && !activeSavePromises.has(id));
+        .filter((id) => itemStateStore.hasPending(id) && !activeSavePromises.has(id));
     bulkActionInProgress = true;
     updateBatchActionsVisibility();
     try {
@@ -298,7 +293,7 @@ function canStart() {
 
 function canCompressItem(item) {
     return !!item
-        && !pendingResults.has(item.id)
+        && !itemStateStore.hasPending(item.id)
         && !activeSavePromises.has(item.id)
         && !queuedCompressionItemIds.has(item.id)
         && !runningCompressionTasks.has(item.id);
@@ -1006,10 +1001,9 @@ function renderActivePreview() {
     document.getElementById('estimate-size-result').textContent = estimateText;
     document.getElementById('estimate-size-result').classList.toggle('larger', estimateText.includes('（增加'));
 
-    const pending = pendingResults.get(item.id);
-    const saved = savedPreviews.get(item.id);
-    const result = pending || saved;
-    const failedTagUpdate = failedTagUpdates.has(item.id);
+    const pending = itemStateStore.getPending(item.id);
+    const result = itemStateStore.getResult(item.id);
+    const failedTagUpdate = !!itemStateStore.getFailedTagUpdate(item.id);
     const requestedItemId = item.id;
 
     emptyPlaceholder.hidden = true;
@@ -1166,10 +1160,8 @@ function removeSelectedItemsFromList() {
     for (const itemId of removableIds) {
         queuedCompressionItemIds.delete(itemId);
         discardPendingResult(itemId);
-        const saved = savedPreviews.get(itemId);
-        if (saved) deleteTempFile(saved.path);
-        savedPreviews.delete(itemId);
-        failedTagUpdates.delete(itemId);
+        const state = itemStateStore.remove(itemId);
+        if (state?.saved) deleteTempFile(state.saved.path);
         probeCache.delete(itemId);
         estimateResults.delete(itemId);
         selectedForBulk.delete(itemId);
@@ -1245,15 +1237,13 @@ function showPreview(item, outputPath, { srcMeta, outMeta, tagRules }) {
     // Re-running compression on an item that already has an unsaved or
     // already-saved result would otherwise leak the previous temp file when
     // this overwrites it.
-    const previousPending = pendingResults.get(item.id);
+    const previousPending = itemStateStore.getPending(item.id);
     if (previousPending) deleteTempFile(previousPending.path);
-    const previousSaved = savedPreviews.get(item.id);
+    const previousSaved = itemStateStore.getSaved(item.id);
     if (previousSaved) {
         deleteTempFile(previousSaved.path);
-        savedPreviews.delete(item.id);
     }
-    pendingResults.set(item.id, { item, path: outputPath, srcMeta, outMeta, tagRules });
-    failedTagUpdates.delete(item.id);
+    itemStateStore.setPending(item.id, { item, path: outputPath, srcMeta, outMeta, tagRules });
 
     getItemRow(item.id)?.classList.add('ready');
 
@@ -1262,7 +1252,7 @@ function showPreview(item, outputPath, { srcMeta, outMeta, tagRules }) {
 
     // A full encode may finish while the user is comparing a sample in a
     // separate FFmpeg process. Keep the sample visible; exiting sample mode
-    // will render the newly completed result from pendingResults.
+    // will render the newly completed pending result.
     if (item.id === activeItemId && previewMode !== 'sample') renderActivePreview();
 }
 
@@ -1297,7 +1287,7 @@ function confirmSave(itemId, mode) {
     const existing = activeSavePromises.get(itemId);
     if (existing) return existing;
 
-    const pending = pendingResults.get(itemId);
+    const pending = itemStateStore.getPending(itemId);
     if (!pending) return Promise.resolve();
     const { item, path: outputPath, srcMeta, outMeta, tagRules } = pending;
 
@@ -1331,7 +1321,7 @@ function confirmSave(itemId, mode) {
                     } catch (err) {
                         tagTarget.tags = originalTags;
                         tagUpdateError = err;
-                        failedTagUpdates.set(itemId, { item: tagTarget, tags: updatedTags });
+                        itemStateStore.setFailedTagUpdate(itemId, { item: tagTarget, tags: updatedTags });
                     }
                 }
             } else {
@@ -1345,17 +1335,19 @@ function confirmSave(itemId, mode) {
 
             // A newer compression result must never be removed by an older
             // save operation completing late.
-            if (pendingResults.get(itemId) !== pending) throw new Error('待存檔結果已變更');
-            pendingResults.delete(itemId);
+            if (!itemStateStore.resolvePending(
+                itemId,
+                pending,
+                { path: outputPath, srcMeta, outMeta },
+            )) throw new Error('待存檔結果已變更');
             // Keep the temp file around so the post-save preview remains
             // available; forceStopAllWork() deletes it when the plugin closes.
-            savedPreviews.set(itemId, { path: outputPath, srcMeta, outMeta });
             clearItemReadyState(itemId);
             if (tagUpdateError) {
                 setItemStatus(itemId, '影片完成，標籤更新失敗', 'error');
                 log(`影片已存檔，但標籤更新失敗: ${item.name} - ${tagUpdateError.message}`);
             } else {
-                failedTagUpdates.delete(itemId);
+                itemStateStore.clearFailedTagUpdate(itemId);
                 setItemStatus(itemId, '完成', 'done');
                 log(`完成: ${item.name}`);
             }
@@ -1380,7 +1372,7 @@ function confirmSave(itemId, mode) {
 function retryTagUpdate(itemId) {
     const existing = activeSavePromises.get(itemId);
     if (existing) return existing;
-    const failedUpdate = failedTagUpdates.get(itemId);
+    const failedUpdate = itemStateStore.getFailedTagUpdate(itemId);
     if (!failedUpdate) return Promise.resolve();
 
     const { item, tags } = failedUpdate;
@@ -1391,7 +1383,7 @@ function retryTagUpdate(itemId) {
     let retryPromise;
     retryPromise = eagleSaveService.saveTags(item)
         .then(() => {
-            failedTagUpdates.delete(itemId);
+            itemStateStore.clearFailedTagUpdate(itemId);
             setItemStatus(itemId, '完成', 'done');
             log(`標籤更新完成: ${item.name}`);
         })
@@ -1414,7 +1406,7 @@ function retryTagUpdate(itemId) {
 
 function handleDiscardClick(itemId) {
     if (activeSavePromises.has(itemId)) return;
-    const pending = pendingResults.get(itemId);
+    const pending = itemStateStore.getPending(itemId);
     if (!pending) return;
     discardPendingResult(itemId);
     clearItemReadyState(itemId);
@@ -1715,13 +1707,12 @@ function ensureCompressionSession() {
 }
 
 function showTotalSavingsSummary() {
-    const results = new Map(savedPreviews);
-    for (const [itemId, pending] of pendingResults) results.set(itemId, pending);
+    const results = itemStateStore.resultEntries();
 
     let originalBytes = 0;
     let outputBytes = 0;
     let count = 0;
-    for (const result of results.values()) {
+    for (const [, result] of results) {
         const before = Number(result.srcMeta?.sizeBytes);
         const after = Number(result.outMeta?.sizeBytes);
         if (!(before > 0) || !(after >= 0)) continue;
@@ -1848,8 +1839,9 @@ async function forceStopAllWork() {
 }
 
 function confirmDiscardPendingResults() {
-    return pendingResults.size === 0 || window.confirm(
-        `尚有 ${pendingResults.size} 支已完成的轉檔結果尚未處理。關閉後將刪除這些結果，確定要關閉嗎？`,
+    const pendingCount = itemStateStore.pendingCount();
+    return pendingCount === 0 || window.confirm(
+        `尚有 ${pendingCount} 支已完成的轉檔結果尚未處理。關閉後將刪除這些結果，確定要關閉嗎？`,
     );
 }
 
@@ -2008,7 +2000,7 @@ eagle.onPluginCreate(async (plugin) => {
     window.onbeforeunload = (event) => {
         if (readyToClose) return; // second pass, after cleanup: let it close
         if (!currentAbortController && !currentEstimateAbortController && !currentSample
-            && pendingResults.size === 0 && savedPreviews.size === 0 && activeSavePromises.size === 0) return; // nothing to clean up
+            && !itemStateStore.hasResults() && activeSavePromises.size === 0) return; // nothing to clean up
 
         if (!confirmDiscardPendingResults()) {
             return (event.returnValue = false);

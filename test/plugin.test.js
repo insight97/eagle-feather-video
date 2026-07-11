@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { EagleSaveService } = require('../js/eagle-save-service');
+const { ItemStateStore } = require('../js/item-state-store');
 
 function loadPluginLogic() {
     const context = {
@@ -11,6 +12,7 @@ function loadPluginLogic() {
         EventTarget,
         EagleSaveService: class {},
         FFmpegClient: class {},
+        ItemStateStore: class {},
         clearTimeout,
         console,
         eagle: {
@@ -126,6 +128,38 @@ test('addFromPath and saveTags reject explicit Eagle failures', async () => {
     const service = new EagleSaveService(eagle, { timeoutMs: 20 });
     await assert.rejects(service.addFromPath('/tmp/output.mp4', {}), /Eagle 未建立新項目/);
     await assert.rejects(service.saveTags({ save: async () => false }), /Eagle 未完成標籤更新/);
+});
+
+test('item state transitions pending results to saved results atomically', () => {
+    const store = new ItemStateStore();
+    const pending = { path: '/tmp/pending.mp4' };
+    const newerPending = { path: '/tmp/newer.mp4' };
+    const saved = { path: '/tmp/saved.mp4' };
+
+    store.setPending('video-1', pending);
+    assert.equal(store.getResult('video-1'), pending);
+    store.setPending('video-1', newerPending);
+    assert.equal(store.resolvePending('video-1', pending, saved), false);
+    assert.equal(store.getPending('video-1'), newerPending);
+    assert.equal(store.resolvePending('video-1', newerPending, saved), true);
+    assert.equal(store.getPending('video-1'), null);
+    assert.equal(store.getSaved('video-1'), saved);
+});
+
+test('item state cleanup returns owned temp results and retains tag retry state', () => {
+    const store = new ItemStateStore();
+    const pending = { path: '/tmp/pending.mp4' };
+    const saved = { path: '/tmp/saved.mp4' };
+    const retry = { tags: ['compressed'] };
+    store.setPending('video-1', pending);
+    store.setPending('video-2', { path: '/tmp/other.mp4' });
+    store.resolvePending('video-2', store.getPending('video-2'), saved);
+    store.setFailedTagUpdate('video-2', retry);
+
+    assert.equal(store.pendingCount(), 1);
+    assert.deepEqual(new Set(store.clearResults()), new Set([pending, saved]));
+    assert.equal(store.hasResults(), false);
+    assert.equal(store.getFailedTagUpdate('video-2'), retry);
 });
 
 test('media-ready waits resolve immediately when ready', async () => {
