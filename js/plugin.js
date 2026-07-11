@@ -473,7 +473,7 @@ function togglePreviewLayout() {
 // ---- zoom / pan (one shared state, applied identically to both panes) ----
 
 const PREVIEW_ZOOM_MIN = 1;
-const PREVIEW_ZOOM_MAX = 8;
+const PREVIEW_ZOOM_MAX = 10;
 const PREVIEW_ZOOM_FACTOR = 1.35; // multiplicative step per wheel tick
 const PREVIEW_KEYBOARD_PAN_STEP = 120;
 
