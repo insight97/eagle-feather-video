@@ -490,8 +490,17 @@ function resetPreviewZoom() {
 }
 
 function zoomPreviewBy(factor) {
-    previewZoom.scale = clamp(previewZoom.scale * factor, PREVIEW_ZOOM_MIN, PREVIEW_ZOOM_MAX);
-    if (previewZoom.scale === PREVIEW_ZOOM_MIN) { previewZoom.tx = 0; previewZoom.ty = 0; }
+    const previousScale = previewZoom.scale;
+    const nextScale = clamp(previousScale * factor, PREVIEW_ZOOM_MIN, PREVIEW_ZOOM_MAX);
+    if (nextScale === PREVIEW_ZOOM_MIN) {
+        previewZoom.tx = 0;
+        previewZoom.ty = 0;
+    } else {
+        const panRatio = nextScale / previousScale;
+        previewZoom.tx *= panRatio;
+        previewZoom.ty *= panRatio;
+    }
+    previewZoom.scale = nextScale;
     applyPreviewZoom();
 }
 
