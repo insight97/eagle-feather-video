@@ -1208,7 +1208,7 @@ function setupKeyboardShortcuts() {
     document.addEventListener('keydown', (event) => {
         if (isTypingTarget(event.target)) return;
 
-        if (event.code === 'Space') {
+        if (event.code === 'Space' || (event.code === 'Enter' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey)) {
             if (!event.repeat) togglePreviewPlayPause();
         } else if (event.ctrlKey && event.code === 'ArrowLeft') {
             seekPreviewBy(-PREVIEW_KEYBOARD_SEEK_STEP);
