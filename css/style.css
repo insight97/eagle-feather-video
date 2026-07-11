@@ -776,7 +776,7 @@ html, body {
 }
 
 #start-button,
-#start-active-button {
+#start-selected-button {
     flex: 1 1 120px;
     background: #3f6fd1;
     border: none;
@@ -788,14 +788,14 @@ html, body {
 }
 
 #start-button:disabled,
-#start-active-button:disabled {
+#start-selected-button:disabled {
     background: #3a3a3a;
     color: #777;
     cursor: not-allowed;
 }
 
 #start-button:not(:disabled):hover,
-#start-active-button:not(:disabled):hover {
+#start-selected-button:not(:disabled):hover {
     background: #3560b8;
 }
 

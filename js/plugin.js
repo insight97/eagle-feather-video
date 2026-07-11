@@ -318,8 +318,9 @@ function updateCancelButtonsState() {
 
 function updateStartButtonState() {
     const idleAndReady = canStart();
-    const activeItem = selectedItems.find((item) => item.id === activeItemId);
-    document.getElementById('start-active-button').disabled = !idleAndReady || !canCompressItem(activeItem);
+    const selectedIds = selectedItemIdsForAction();
+    const hasCompressibleSelection = selectedItems.some((item) => selectedIds.has(item.id) && canCompressItem(item));
+    document.getElementById('start-selected-button').disabled = !idleAndReady || !hasCompressibleSelection;
     document.getElementById('start-button').disabled = !idleAndReady || !selectedItems.some(canCompressItem);
     updateCancelButtonsState();
 }
@@ -1220,7 +1221,7 @@ function setupKeyboardShortcuts() {
         } else if (event.ctrlKey && event.code === 'Backslash') {
             document.getElementById('estimate-size-button').click();
         } else if (event.ctrlKey && event.code === 'Enter') {
-            document.getElementById('start-active-button').click();
+            document.getElementById('start-selected-button').click();
         } else if (event.ctrlKey && event.code === 'Delete') {
             if (activeItemId) handleDiscardClick(activeItemId);
         } else if (event.code === 'Delete') {
@@ -1501,9 +1502,9 @@ function updateCrfValueLabel() {
 
 function setBatchRunningUI(running) {
     const startAllButton = document.getElementById('start-button');
-    const startActiveButton = document.getElementById('start-active-button');
+    const startSelectedButton = document.getElementById('start-selected-button');
     startAllButton.hidden = false;
-    startActiveButton.hidden = false;
+    startSelectedButton.hidden = false;
     updateStartButtonState();
     const cancelButton = document.getElementById('cancel-button');
     const cancelSelectedButton = document.getElementById('cancel-selected-button');
@@ -1882,9 +1883,9 @@ eagle.onPluginCreate(async (plugin) => {
         }
     });
 
-    document.getElementById('start-active-button').addEventListener('click', () => {
-        const activeItem = selectedItems.find((item) => item.id === activeItemId);
-        startBatch(activeItem ? [activeItem] : [], '目前影片');
+    document.getElementById('start-selected-button').addEventListener('click', () => {
+        const selectedIds = selectedItemIdsForAction();
+        startBatch(selectedItems.filter((item) => selectedIds.has(item.id)), '選取影片');
     });
     document.getElementById('start-button').addEventListener('click', () => startBatch([...selectedItems], '全部影片'));
     document.getElementById('cancel-button').addEventListener('click', cancelBatch);
