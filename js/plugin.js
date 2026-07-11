@@ -21,6 +21,7 @@ let activeSavePromises = new Map(); // itemId -> in-flight Eagle add/replace pro
 let bulkActionInProgress = false;
 let pendingResults = new Map(); // itemId -> { item, path, srcMeta, outMeta }, awaiting a save/discard decision
 let savedPreviews = new Map(); // itemId -> { path, srcMeta, outMeta }, already saved but kept around so the preview can still show it
+let failedTagUpdates = new Map(); // itemId -> { item, tags }, retry without replacing the video again
 let probeCache = new Map(); // itemId -> Promise<srcMeta>, memoized ffprobe of the *original* file
 let estimateResults = new Map(); // itemId -> latest size-estimate status/result text
 let itemRows = new Map(); // itemId -> <li> element, grown via appendItemRows() as new items are queued
@@ -990,13 +991,17 @@ function renderActivePreview() {
     const pending = pendingResults.get(item.id);
     const saved = savedPreviews.get(item.id);
     const result = pending || saved;
+    const failedTagUpdate = failedTagUpdates.has(item.id);
     const requestedItemId = item.id;
 
     emptyPlaceholder.hidden = true;
     originalPane.hidden = false;
     resultPane.hidden = false; // stays visible even with no result yet, showing the "尚未壓縮" placeholder -- keeps the two-row layout stable
     controls.hidden = false;
-    actions.hidden = !pending; // save/discard only make sense while still pending
+    actions.hidden = !pending && !failedTagUpdate;
+    actions.querySelectorAll('[data-action="new"], [data-action="replace"], [data-action="discard"]')
+        .forEach((button) => { button.hidden = !pending; });
+    actions.querySelector('[data-action="retry-tags"]').hidden = !failedTagUpdate;
     setPreviewActionsDisabled(activeSavePromises.has(item.id));
     document.getElementById('preview-tag-result').textContent = '壓縮後'; // undo enterSamplePreview()'s relabel, if any
 
@@ -1144,6 +1149,7 @@ function removeSelectedItemsFromList() {
         const saved = savedPreviews.get(itemId);
         if (saved) deleteTempFile(saved.path);
         savedPreviews.delete(itemId);
+        failedTagUpdates.delete(itemId);
         probeCache.delete(itemId);
         estimateResults.delete(itemId);
         selectedForBulk.delete(itemId);
@@ -1227,6 +1233,7 @@ function showPreview(item, outputPath, { srcMeta, outMeta, tagRules }) {
         savedPreviews.delete(item.id);
     }
     pendingResults.set(item.id, { item, path: outputPath, srcMeta, outMeta, tagRules });
+    failedTagUpdates.delete(item.id);
 
     getItemRow(item.id)?.classList.add('ready');
 
@@ -1348,6 +1355,7 @@ function confirmSave(itemId, mode) {
                     } catch (err) {
                         tagTarget.tags = originalTags;
                         tagUpdateError = err;
+                        failedTagUpdates.set(itemId, { item: tagTarget, tags: updatedTags });
                     }
                 }
             } else {
@@ -1376,6 +1384,7 @@ function confirmSave(itemId, mode) {
                 setItemStatus(itemId, '影片完成，標籤更新失敗', 'error');
                 log(`影片已存檔，但標籤更新失敗: ${item.name} - ${tagUpdateError.message}`);
             } else {
+                failedTagUpdates.delete(itemId);
                 setItemStatus(itemId, '完成', 'done');
                 log(`完成: ${item.name}`);
             }
@@ -1395,6 +1404,42 @@ function confirmSave(itemId, mode) {
     updateBatchActionsVisibility();
     if (itemId === activeItemId) setPreviewActionsDisabled(true);
     return savePromise;
+}
+
+function retryTagUpdate(itemId) {
+    const existing = activeSavePromises.get(itemId);
+    if (existing) return existing;
+    const failedUpdate = failedTagUpdates.get(itemId);
+    if (!failedUpdate) return Promise.resolve();
+
+    const { item, tags } = failedUpdate;
+    const originalTags = item.tags || [];
+    item.tags = tags;
+    setItemStatus(itemId, '重試標籤更新中...');
+
+    let retryPromise;
+    retryPromise = withTimeout(item.save(), EAGLE_SAVE_TIMEOUT_MS, 'Eagle 標籤更新逾時')
+        .then((saved) => {
+            if (saved === false) throw new Error('Eagle 未完成標籤更新');
+            failedTagUpdates.delete(itemId);
+            setItemStatus(itemId, '完成', 'done');
+            log(`標籤更新完成: ${item.name}`);
+        })
+        .catch((err) => {
+            item.tags = originalTags;
+            setItemStatus(itemId, '影片完成，標籤更新失敗', 'error');
+            log(`標籤更新失敗: ${item.name} - ${err.message}`);
+        })
+        .finally(() => {
+            if (activeSavePromises.get(itemId) === retryPromise) activeSavePromises.delete(itemId);
+            updateBatchActionsVisibility();
+            if (itemId === activeItemId) renderActivePreview();
+        });
+
+    activeSavePromises.set(itemId, retryPromise);
+    updateBatchActionsVisibility();
+    if (itemId === activeItemId) setPreviewActionsDisabled(true);
+    return retryPromise;
 }
 
 function handleDiscardClick(itemId) {
@@ -1888,6 +1933,7 @@ eagle.onPluginCreate(async (plugin) => {
         if (!button || !activeItemId) return;
         const action = button.dataset.action;
         if (action === 'discard') handleDiscardClick(activeItemId);
+        else if (action === 'retry-tags') retryTagUpdate(activeItemId);
         else confirmSave(activeItemId, action);
     });
 
