@@ -5,6 +5,13 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { EagleSaveService } = require('../js/eagle-save-service');
 const { ItemStateStore } = require('../js/item-state-store');
+const {
+    applyTagRules,
+    calculateSizeChange,
+    formatBytes,
+    parseTagList,
+    tagsEqual,
+} = require('../js/compression-utils');
 
 function loadPluginLogic() {
     const context = {
@@ -21,22 +28,22 @@ function loadPluginLogic() {
             onPluginRun() {},
         },
         setTimeout,
+        applyTagRules,
+        calculateSizeChange,
+        formatBytes,
+        parseTagList,
+        tagsEqual,
     };
     vm.createContext(context);
     const source = fs.readFileSync(path.join(__dirname, '..', 'js', 'plugin.js'), 'utf8');
     vm.runInContext(`${source}\n;globalThis.__testExports = {
-        applyTagRules,
-        calculateSizeChange,
         cancelPendingVideoReadyWaits,
-        parseTagList,
-        tagsEqual,
         waitForPreviewVideoReady,
     };`, context);
     return { context, ...context.__testExports };
 }
 
 test('tag lists trim blanks and remove duplicates', () => {
-    const { parseTagList } = loadPluginLogic();
     assert.deepEqual(
         Array.from(parseTagList(' 待壓縮, 已壓縮\n待壓縮,  ')),
         ['待壓縮', '已壓縮'],
@@ -44,7 +51,6 @@ test('tag lists trim blanks and remove duplicates', () => {
 });
 
 test('tag rules remove first, then add unique tags in configured order', () => {
-    const { applyTagRules } = loadPluginLogic();
     const result = applyTagRules(
         ['待壓縮', '收藏', '已壓縮'],
         { remove: ['待壓縮', '已壓縮'], add: ['已壓縮', 'H.265', 'H.265'] },
@@ -53,13 +59,11 @@ test('tag rules remove first, then add unique tags in configured order', () => {
 });
 
 test('tag equality includes order', () => {
-    const { tagsEqual } = loadPluginLogic();
     assert.equal(tagsEqual(['a', 'b'], ['a', 'b']), true);
     assert.equal(tagsEqual(['a', 'b'], ['b', 'a']), false);
 });
 
 test('size change reports savings, growth, equality, and invalid input', () => {
-    const { calculateSizeChange } = loadPluginLogic();
     const smaller = calculateSizeChange(1000, 750);
     assert.equal(smaller.isLarger, false);
     assert.equal(smaller.difference, 250);
@@ -72,6 +76,13 @@ test('size change reports savings, growth, equality, and invalid input', () => {
 
     assert.equal(calculateSizeChange(1000, 1000).difference, 0);
     assert.equal(calculateSizeChange(0, 1000), null);
+});
+
+test('byte formatting uses stable binary units', () => {
+    assert.equal(formatBytes(512), '512 B');
+    assert.equal(formatBytes(1536), '1.5 KB');
+    assert.equal(formatBytes(1024 ** 2), '1.0 MB');
+    assert.equal(formatBytes(Number.NaN), '');
 });
 
 test('withTimeout returns completed work and bounds stalled work', async () => {
