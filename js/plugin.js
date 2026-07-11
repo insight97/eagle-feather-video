@@ -866,6 +866,11 @@ function stopPreviewSyncLoop() {
     previewSyncFrameId = null;
 }
 
+function shouldLoopSampleResult(video) {
+    const remaining = video.duration - video.currentTime;
+    return video.ended || (Number.isFinite(remaining) && remaining <= 0.05);
+}
+
 // ---- sample-estimate comparison mode ----
 
 function discardCurrentSample() {
@@ -1914,10 +1919,7 @@ eagle.onPluginCreate(async (plugin) => {
     // another loop and make the opening frames repeat.
     previewVideoResult.addEventListener('ended', () => {
         if (previewMode !== 'sample' || !currentSample) return;
-        const remaining = previewVideoResult.duration - previewVideoResult.currentTime;
-        if (previewVideoResult.ended || (Number.isFinite(remaining) && remaining <= 0.05)) {
-            loopSamplePreview();
-        }
+        if (shouldLoopSampleResult(previewVideoResult)) loopSamplePreview();
     });
 
     const seekEl = document.getElementById('preview-seek');

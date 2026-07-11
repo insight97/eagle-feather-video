@@ -5,6 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { EagleSaveService } = require('../js/eagle-save-service');
 const { ItemStateStore } = require('../js/item-state-store');
+const { parseMediaDuration } = require('../js/ffmpeg-client');
 const {
     applyTagRules,
     calculateSizeChange,
@@ -38,7 +39,23 @@ function loadPluginLogic() {
     const source = fs.readFileSync(path.join(__dirname, '..', 'js', 'plugin.js'), 'utf8');
     vm.runInContext(`${source}\n;globalThis.__testExports = {
         cancelPendingVideoReadyWaits,
+        currentPreviewWindow,
+        getPreviewZoom: () => ({ ...previewZoom }),
+        seekPreviewTo,
+        setPreviewTestState: (state) => {
+            previewMode = state.mode || 'normal';
+            currentSample = state.sample || null;
+            previewResultAvailable = !!state.resultAvailable;
+            previewVideoOriginalPrimary = state.primary;
+            previewVideoOriginalBuffer = state.buffer;
+            previewVideoOriginal = state.original || state.primary;
+            previewVideoResult = state.result;
+            previewZoom = state.zoom || { scale: 1, tx: 0, ty: 0 };
+        },
+        updatePreviewAudioSource,
         waitForPreviewVideoReady,
+        zoomPreviewBy,
+        shouldLoopSampleResult,
     };`, context);
     return { context, ...context.__testExports };
 }
@@ -83,6 +100,23 @@ test('byte formatting uses stable binary units', () => {
     assert.equal(formatBytes(1536), '1.5 KB');
     assert.equal(formatBytes(1024 ** 2), '1.0 MB');
     assert.equal(formatBytes(Number.NaN), '');
+});
+
+test('media duration falls back across ffprobe container and stream fields', () => {
+    assert.equal(parseMediaDuration({ format: { duration: '12.5' }, streams: [] }), 12.5);
+    assert.equal(parseMediaDuration({
+        format: {},
+        streams: [{ duration_ts: '9000', time_base: '1/1000' }],
+    }), 9);
+    assert.equal(parseMediaDuration({
+        format: {},
+        streams: [{ tags: { DURATION: '00:01:02.500000000' } }],
+    }), 62.5);
+    assert.equal(parseMediaDuration({
+        format: {},
+        streams: [{ duration: '4' }, { duration: '6.25' }],
+    }), 6.25);
+    assert.equal(parseMediaDuration({ format: {}, streams: [] }), 0);
 });
 
 test('withTimeout returns completed work and bounds stalled work', async () => {
@@ -193,4 +227,98 @@ test('media-ready waits can be cancelled and cleanly reject', async () => {
     const pending = waitForPreviewVideoReady(new FakeVideo());
     cancelPendingVideoReadyWaits();
     await assert.rejects(pending, (error) => error.code === 'MEDIA_CANCELLED');
+});
+
+function fakeVideo(overrides = {}) {
+    return {
+        currentTime: 0,
+        duration: 0,
+        muted: false,
+        playbackRate: 1,
+        style: {},
+        ...overrides,
+    };
+}
+
+test('preview timeline switches between full video and sample windows', () => {
+    const { currentPreviewWindow, setPreviewTestState } = loadPluginLogic();
+    const primary = fakeVideo({ duration: 120 });
+    const buffer = fakeVideo();
+    const result = fakeVideo();
+    setPreviewTestState({ primary, buffer, result });
+    assert.deepEqual({ ...currentPreviewWindow() }, { start: 0, duration: 120 });
+
+    setPreviewTestState({
+        mode: 'sample',
+        sample: { start: 30, duration: 6 },
+        primary,
+        buffer,
+        result,
+    });
+    assert.deepEqual({ ...currentPreviewWindow() }, { start: 30, duration: 6 });
+});
+
+test('sample seeking maps the original absolute time to result-relative time', () => {
+    const { seekPreviewTo, setPreviewTestState } = loadPluginLogic();
+    const primary = fakeVideo({ currentTime: 30 });
+    const buffer = fakeVideo();
+    const result = fakeVideo();
+    setPreviewTestState({
+        mode: 'sample',
+        sample: { start: 30, duration: 6 },
+        resultAvailable: true,
+        primary,
+        buffer,
+        result,
+    });
+    seekPreviewTo(34.5);
+    assert.equal(primary.currentTime, 34.5);
+    assert.equal(result.currentTime, 4.5);
+});
+
+test('preview audio uses one source and falls back to the original', () => {
+    const { setPreviewTestState, updatePreviewAudioSource } = loadPluginLogic();
+    const primary = fakeVideo();
+    const buffer = fakeVideo();
+    const result = fakeVideo();
+    setPreviewTestState({ resultAvailable: true, primary, buffer, result });
+    updatePreviewAudioSource(true);
+    assert.equal(primary.muted, true);
+    assert.equal(buffer.muted, true);
+    assert.equal(result.muted, false);
+
+    updatePreviewAudioSource(false);
+    assert.equal(primary.muted, false);
+    assert.equal(buffer.muted, false);
+    assert.equal(result.muted, true);
+});
+
+test('preview zoom preserves a dragged focal point and recenters at minimum', () => {
+    const { getPreviewZoom, setPreviewTestState, zoomPreviewBy } = loadPluginLogic();
+    const primary = fakeVideo();
+    const buffer = fakeVideo();
+    const result = fakeVideo();
+    setPreviewTestState({
+        primary,
+        buffer,
+        result,
+        zoom: { scale: 2, tx: 100, ty: -50 },
+    });
+    zoomPreviewBy(1.5);
+    let zoom = getPreviewZoom();
+    assert.equal(zoom.scale, 3);
+    assert.equal(zoom.tx, 150);
+    assert.equal(zoom.ty, -75);
+    zoomPreviewBy(0.01);
+    zoom = getPreviewZoom();
+    assert.equal(zoom.scale, 1);
+    assert.equal(zoom.tx, 0);
+    assert.equal(zoom.ty, 0);
+});
+
+test('sample loop ignores stale ended events after seeking back to the start', () => {
+    const { shouldLoopSampleResult } = loadPluginLogic();
+    assert.equal(shouldLoopSampleResult({ duration: 6, currentTime: 0, ended: false }), false);
+    assert.equal(shouldLoopSampleResult({ duration: 6, currentTime: 5.97, ended: false }), true);
+    assert.equal(shouldLoopSampleResult({ duration: 6, currentTime: 6, ended: true }), true);
 });

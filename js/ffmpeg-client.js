@@ -31,6 +31,38 @@ function parseFfprobeStream(streams, type) {
     return streams.find((s) => s.codec_type === type) || null;
 }
 
+function parseDurationTag(value) {
+    if (typeof value !== 'string') return 0;
+    const match = value.match(/^(\d+):(\d{2}):(\d{2}(?:\.\d+)?)$/);
+    if (!match) return 0;
+    return Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]);
+}
+
+function parseTimeBase(value) {
+    if (typeof value !== 'string') return 0;
+    const [numerator, denominator] = value.split('/').map(Number);
+    return numerator > 0 && denominator > 0 ? numerator / denominator : 0;
+}
+
+function parseMediaDuration(data) {
+    const format = data?.format || {};
+    const formatDuration = Number(format.duration);
+    if (formatDuration > 0) return formatDuration;
+
+    let duration = parseDurationTag(format.tags?.DURATION || format.tags?.duration);
+    for (const stream of data?.streams || []) {
+        const streamDuration = Number(stream.duration);
+        if (streamDuration > duration) duration = streamDuration;
+
+        const durationFromTicks = Number(stream.duration_ts) * parseTimeBase(stream.time_base);
+        if (durationFromTicks > duration) duration = durationFromTicks;
+
+        const taggedDuration = parseDurationTag(stream.tags?.DURATION || stream.tags?.duration);
+        if (taggedDuration > duration) duration = taggedDuration;
+    }
+    return Number.isFinite(duration) && duration > 0 ? duration : 0;
+}
+
 // Audio codecs each container can hold natively without re-encoding.
 // Intentionally narrow (not an exhaustive muxer-compatibility matrix) -- it
 // covers the common real-world cases (AAC-in-MP4 kept as MP4, Opus-in-WebM
@@ -156,7 +188,7 @@ class FFmpegClient {
         // audioCodec decides copy vs. re-encode; audioBitrateKbps keeps target-
         // size calculations accurate when the original stream is copied.
         return {
-            durationSec: parseFloat(format.duration || videoStream?.duration || '0') || 0,
+            durationSec: parseMediaDuration(data),
             width: videoStream ? parseInt(videoStream.width, 10) : null,
             height: videoStream ? parseInt(videoStream.height, 10) : null,
             videoCodec: videoStream?.codec_name || null,
@@ -506,4 +538,4 @@ function computeTargetVideoBitrateKbps(settings, durationSec, { container, sourc
     return videoKbps;
 }
 
-if (typeof module !== 'undefined') module.exports = { FFmpegClient };
+if (typeof module !== 'undefined') module.exports = { FFmpegClient, parseMediaDuration };
