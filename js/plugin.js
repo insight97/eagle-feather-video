@@ -1809,9 +1809,16 @@ eagle.onPluginCreate(async (plugin) => {
         });
     });
     // Fallback loop signal when the encoded clip is fractionally shorter
-    // than the requested sample window.
+    // than the requested sample window. Chromium can deliver an ended event
+    // queued by the previous loop after the video has already sought back to
+    // zero; re-check the current media state so that stale event cannot start
+    // another loop and make the opening frames repeat.
     previewVideoResult.addEventListener('ended', () => {
-        if (previewMode === 'sample' && currentSample) loopSamplePreview();
+        if (previewMode !== 'sample' || !currentSample) return;
+        const remaining = previewVideoResult.duration - previewVideoResult.currentTime;
+        if (previewVideoResult.ended || (Number.isFinite(remaining) && remaining <= 0.05)) {
+            loopSamplePreview();
+        }
     });
 
     const seekEl = document.getElementById('preview-seek');
