@@ -39,6 +39,7 @@ let previewPlayRequestId = 0; // invalidates async ready/seek waits when playbac
 let previewPlayPending = false;
 let sampleLoopInProgress = false;
 let cancelPendingFrameWait = null;
+let pendingVideoReadyCancels = new Set();
 
 function fileUrlFor(localPath) {
     return require('url').pathToFileURL(localPath).href;
@@ -574,10 +575,13 @@ function waitForPreviewVideoReady(video) {
     if (!video.seeking && video.readyState >= video.HAVE_FUTURE_DATA) return Promise.resolve();
 
     return new Promise((resolve, reject) => {
+        let timer;
         const cleanup = () => {
+            clearTimeout(timer);
             video.removeEventListener('canplay', checkReady);
             video.removeEventListener('seeked', checkReady);
             video.removeEventListener('error', onError);
+            pendingVideoReadyCancels.delete(cancel);
         };
         const checkReady = () => {
             if (video.seeking || video.readyState < video.HAVE_FUTURE_DATA) return;
@@ -588,10 +592,27 @@ function waitForPreviewVideoReady(video) {
             cleanup();
             reject(video.error || new Error('影片無法播放'));
         };
+        const cancel = () => {
+            cleanup();
+            const error = new Error('預覽載入已取消');
+            error.code = 'MEDIA_CANCELLED';
+            reject(error);
+        };
         video.addEventListener('canplay', checkReady);
         video.addEventListener('seeked', checkReady);
         video.addEventListener('error', onError, { once: true });
+        pendingVideoReadyCancels.add(cancel);
+        timer = setTimeout(() => {
+            cleanup();
+            const error = new Error('影片載入逾時');
+            error.code = 'MEDIA_TIMEOUT';
+            reject(error);
+        }, 10000);
     });
+}
+
+function cancelPendingVideoReadyWaits() {
+    for (const cancel of Array.from(pendingVideoReadyCancels)) cancel();
 }
 
 // play() resolves when the media element enters the playing state, which can
@@ -668,6 +689,7 @@ function activatePreparedOriginalBuffer() {
 function pausePreviewPlayback() {
     previewPlayRequestId++;
     previewPlayPending = false;
+    cancelPendingVideoReadyWaits();
     cancelPendingFrameWait?.();
     originalPreviewVideos().forEach((video) => video.pause());
     previewVideoResult.pause();
@@ -707,12 +729,14 @@ async function playPreviewInSync() {
             }
         }
         await previewVideoOriginal.play();
-    } catch (_) {
+    } catch (err) {
+        cancelPendingVideoReadyWaits();
         // A newer pause/play request or a source reload commonly rejects the
         // old play promise. The next request owns the visible state.
         if (requestId === previewPlayRequestId) {
             previewVideoOriginal.pause();
             previewVideoResult.pause();
+            if (err.code === 'MEDIA_TIMEOUT') log('預覽載入逾時，請確認影片格式是否受支援');
         }
     } finally {
         if (requestId === previewPlayRequestId) {
