@@ -446,9 +446,43 @@ html, body {
 
 #preview-controls button {
     flex: 0 0 auto;
-    padding: 4px 10px;
-    font-size: 12px;
-    min-width: 32px;
+    position: relative;
+    width: 34px;
+    height: 28px;
+    padding: 0;
+}
+
+#preview-play-pause::before,
+#preview-play-pause::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+}
+
+#preview-play-pause[data-state="play"]::before {
+    width: 0;
+    height: 0;
+    margin-left: 1px;
+    border-top: 6px solid transparent;
+    border-bottom: 6px solid transparent;
+    border-left: 9px solid currentColor;
+}
+
+#preview-play-pause[data-state="pause"]::before,
+#preview-play-pause[data-state="pause"]::after {
+    width: 3px;
+    height: 12px;
+    background: currentColor;
+}
+
+#preview-play-pause[data-state="pause"]::before {
+    margin-left: -3px;
+}
+
+#preview-play-pause[data-state="pause"]::after {
+    margin-left: 3px;
 }
 
 #preview-seek {

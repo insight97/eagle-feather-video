@@ -33,7 +33,7 @@ let previewVideoResult = null; // ditto
 let previewZoom = { scale: 1, tx: 0, ty: 0 }; // shared by both panes -- one zoom/pan state, not per-video
 let previewSeeking = false; // true while the user is dragging the shared seek bar, so timeupdate doesn't fight the drag
 let previewMode = 'normal'; // 'normal' | 'sample' -- see enterSamplePreview()/exitSamplePreview()
-let currentSample = null; // { itemId, path, start, duration } while a sample-estimate preview is loaded
+let currentSample = null; // { itemId, path, start, duration, hasAudio } while a sample-estimate preview is loaded
 let previewPlayRequestId = 0; // invalidates async ready/seek waits when playback is paused or reloaded
 let previewPlayPending = false;
 let sampleLoopInProgress = false;
@@ -534,7 +534,18 @@ function setupPreviewDrag(viewport) {
 // ---- synced playback controls (one control bar drives both videos) ----
 
 function updatePreviewPlayPauseIcon() {
-    document.getElementById('preview-play-pause').textContent = previewVideoOriginal.paused && !previewPlayPending ? '▶' : '⏸';
+    const button = document.getElementById('preview-play-pause');
+    const state = previewVideoOriginal.paused && !previewPlayPending ? 'play' : 'pause';
+    const label = state === 'play' ? '播放' : '暫停';
+    button.dataset.state = state;
+    button.setAttribute('aria-label', label);
+    button.title = label;
+}
+
+function updatePreviewAudioSource(resultHasAudio) {
+    const useResultAudio = previewResultAvailable && resultHasAudio;
+    originalPreviewVideos().forEach((video) => { video.muted = useResultAudio; });
+    previewVideoResult.muted = !useResultAudio;
 }
 
 // A readyState check alone is insufficient after assigning currentTime:
@@ -868,6 +879,7 @@ function enterSamplePreview() {
     previewVideoResult.hidden = false;
     previewVideoResult.src = fileUrlFor(currentSample.path);
     previewResultAvailable = true;
+    updatePreviewAudioSource(currentSample.hasAudio);
 
     resetPreviewZoom();
     pausePreviewPlayback();
@@ -924,6 +936,7 @@ function renderActivePreview() {
         originalPreviewVideos().forEach((video) => video.removeAttribute('src'));
         previewVideoResult.removeAttribute('src');
         previewResultAvailable = false;
+        updatePreviewAudioSource(false);
         return;
     }
 
@@ -959,6 +972,7 @@ function renderActivePreview() {
     });
 
     previewResultAvailable = !!result;
+    updatePreviewAudioSource(!!result?.outMeta?.audioCodec);
     if (result) {
         resultPlaceholder.hidden = true;
         previewVideoResult.hidden = false;
@@ -1478,7 +1492,13 @@ async function estimateActiveItemSize() {
         }
 
         discardCurrentSample(); // replace whatever sample (if any) was already loaded
-        currentSample = { itemId: item.id, path: result.samplePath, start: result.sampleStart, duration: result.sampleDurationSec };
+        currentSample = {
+            itemId: item.id,
+            path: result.samplePath,
+            start: result.sampleStart,
+            duration: result.sampleDurationSec,
+            hasAudio: settings.audioMode !== 'remove' && !!srcMeta.audioCodec,
+        };
 
         const originalBytes = item.size;
         const savedPct = originalBytes > 0 ? (100 * (1 - result.estimatedBytes / originalBytes)).toFixed(1) : null;
