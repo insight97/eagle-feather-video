@@ -4,6 +4,7 @@ const STORAGE_KEY_SETTINGS = 'video-compressor:settings';
 const STORAGE_KEY_PREVIEW_LAYOUT = 'video-compressor:previewLayout';
 
 const ffmpegClient = new FFmpegClient();
+const eagleSaveService = new EagleSaveService(eagle);
 
 let ffmpegReady = false;
 let selectedItems = [];
@@ -1292,35 +1293,6 @@ function tagsEqual(left, right) {
     return left.length === right.length && left.every((tag, index) => tag === right[index]);
 }
 
-const EAGLE_SAVE_TIMEOUT_MS = 30000;
-
-function withTimeout(promise, timeoutMs, message) {
-    let timer;
-    const timeout = new Promise((_, reject) => {
-        timer = setTimeout(() => {
-            const error = new Error(message);
-            error.code = 'EAGLE_TIMEOUT';
-            reject(error);
-        }, timeoutMs);
-    });
-    return Promise.race([Promise.resolve(promise), timeout]).finally(() => clearTimeout(timer));
-}
-
-async function findReplacedEagleItem(itemId, expectedSize) {
-    for (let attempt = 0; attempt < 6; attempt++) {
-        try {
-            const result = await eagle.item.get({ id: itemId });
-            const freshItem = Array.isArray(result) ? result[0] : result;
-            if (freshItem && Number(freshItem.size) === Number(expectedSize)) return freshItem;
-        } catch (_) {
-            // A busy Eagle library can briefly reject reads while it finishes
-            // updating metadata. Retry before declaring the replacement lost.
-        }
-        await new Promise((resolve) => setTimeout(resolve, 500));
-    }
-    return null;
-}
-
 function confirmSave(itemId, mode) {
     const existing = activeSavePromises.get(itemId);
     if (existing) return existing;
@@ -1341,36 +1313,21 @@ function confirmSave(itemId, mode) {
                     // replaces the original file.
                     await new Promise((resolve) => setTimeout(resolve, 50));
                 }
-                let tagTarget = item;
-                let replaced;
-                try {
-                    replaced = await withTimeout(
-                        item.replaceFile(outputPath),
-                        EAGLE_SAVE_TIMEOUT_MS,
-                        'Eagle 覆蓋逾時',
-                    );
-                } catch (err) {
-                    if (err.code !== 'EAGLE_TIMEOUT') throw err;
-                    setItemStatus(itemId, '確認 Eagle 覆蓋結果中...');
-                    const freshItem = await findReplacedEagleItem(itemId, outMeta.sizeBytes);
-                    if (!freshItem) throw new Error('Eagle 覆蓋逾時，且無法確認檔案是否已更新');
-                    tagTarget = freshItem;
+                const replacement = await eagleSaveService.replaceFile(
+                    item,
+                    outputPath,
+                    outMeta.sizeBytes,
+                    { onTimeout: () => setItemStatus(itemId, '確認 Eagle 覆蓋結果中...') },
+                );
+                const tagTarget = replacement.item;
+                if (replacement.reconciled) {
                     log(`Eagle 未回傳覆蓋結果，但已確認檔案完成: ${item.name}`);
                 }
-                // Current Eagle documents a boolean result, while older builds
-                // may resolve undefined on success. Only an explicit false is
-                // a portable failure signal; rejected promises are caught too.
-                if (replaced === false) throw new Error('Eagle 未完成檔案覆蓋');
                 const originalTags = tagTarget.tags || [];
                 if (!tagsEqual(originalTags, updatedTags)) {
                     tagTarget.tags = updatedTags;
                     try {
-                        const saved = await withTimeout(
-                            tagTarget.save(),
-                            EAGLE_SAVE_TIMEOUT_MS,
-                            'Eagle 標籤更新逾時',
-                        );
-                        if (saved === false) throw new Error('Eagle 未完成標籤更新');
+                        await eagleSaveService.saveTags(tagTarget);
                     } catch (err) {
                         tagTarget.tags = originalTags;
                         tagUpdateError = err;
@@ -1378,17 +1335,12 @@ function confirmSave(itemId, mode) {
                     }
                 }
             } else {
-                const addedItemId = await withTimeout(
-                    eagle.item.addFromPath(outputPath, {
-                        name: `${item.name} (compressed)`,
-                        tags: updatedTags,
-                        folders: item.folders || [],
-                        annotation: item.annotation || '',
-                    }),
-                    EAGLE_SAVE_TIMEOUT_MS,
-                    'Eagle 新增項目逾時',
-                );
-                if (!addedItemId) throw new Error('Eagle 未建立新項目');
+                await eagleSaveService.addFromPath(outputPath, {
+                    name: `${item.name} (compressed)`,
+                    tags: updatedTags,
+                    folders: item.folders || [],
+                    annotation: item.annotation || '',
+                });
             }
 
             // A newer compression result must never be removed by an older
@@ -1437,9 +1389,8 @@ function retryTagUpdate(itemId) {
     setItemStatus(itemId, '重試標籤更新中...');
 
     let retryPromise;
-    retryPromise = withTimeout(item.save(), EAGLE_SAVE_TIMEOUT_MS, 'Eagle 標籤更新逾時')
-        .then((saved) => {
-            if (saved === false) throw new Error('Eagle 未完成標籤更新');
+    retryPromise = eagleSaveService.saveTags(item)
+        .then(() => {
             failedTagUpdates.delete(itemId);
             setItemStatus(itemId, '完成', 'done');
             log(`標籤更新完成: ${item.name}`);

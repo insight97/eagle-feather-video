@@ -3,11 +3,13 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { EagleSaveService } = require('../js/eagle-save-service');
 
 function loadPluginLogic() {
     const context = {
         AbortController,
         EventTarget,
+        EagleSaveService: class {},
         FFmpegClient: class {},
         clearTimeout,
         console,
@@ -24,11 +26,9 @@ function loadPluginLogic() {
         applyTagRules,
         calculateSizeChange,
         cancelPendingVideoReadyWaits,
-        findReplacedEagleItem,
         parseTagList,
         tagsEqual,
         waitForPreviewVideoReady,
-        withTimeout,
     };`, context);
     return { context, ...context.__testExports };
 }
@@ -73,19 +73,59 @@ test('size change reports savings, growth, equality, and invalid input', () => {
 });
 
 test('withTimeout returns completed work and bounds stalled work', async () => {
-    const { withTimeout } = loadPluginLogic();
-    assert.equal(await withTimeout(Promise.resolve('done'), 20, 'timeout'), 'done');
+    const service = new EagleSaveService({ item: {} }, { timeoutMs: 5 });
+    assert.equal(await service.withTimeout(Promise.resolve('done'), 'timeout'), 'done');
     await assert.rejects(
-        withTimeout(new Promise(() => {}), 5, 'timeout'),
+        service.withTimeout(new Promise(() => {}), 'timeout'),
         (error) => error.code === 'EAGLE_TIMEOUT' && error.message === 'timeout',
     );
 });
 
 test('replacement reconciliation accepts only the expected Eagle file size', async () => {
-    const { context, findReplacedEagleItem } = loadPluginLogic();
     const item = { id: 'video-1', size: 2048 };
-    context.eagle.item.get = async ({ id }) => id === item.id ? [item] : [];
-    assert.equal(await findReplacedEagleItem(item.id, 2048), item);
+    const eagle = { item: { get: async ({ id }) => id === item.id ? [item] : [] } };
+    const service = new EagleSaveService(eagle, { reconcileAttempts: 1, reconcileDelayMs: 0 });
+    assert.equal(await service.findReplacedItem(item.id, 2048), item);
+    assert.equal(await service.findReplacedItem(item.id, 4096), null);
+});
+
+test('replaceFile accepts legacy undefined success and rejects explicit false', async () => {
+    const service = new EagleSaveService({ item: {} }, { timeoutMs: 20 });
+    const successItem = { id: 'ok', replaceFile: async () => undefined };
+    const result = await service.replaceFile(successItem, '/tmp/output.mp4', 100);
+    assert.equal(result.item, successItem);
+    assert.equal(result.reconciled, false);
+
+    const failedItem = { id: 'failed', replaceFile: async () => false };
+    await assert.rejects(
+        service.replaceFile(failedItem, '/tmp/output.mp4', 100),
+        /Eagle 未完成檔案覆蓋/,
+    );
+});
+
+test('replaceFile reconciles a timed-out call against fresh Eagle metadata', async () => {
+    const freshItem = { id: 'video-1', size: 4096 };
+    const eagle = { item: { get: async () => [freshItem] } };
+    const service = new EagleSaveService(eagle, {
+        timeoutMs: 5,
+        reconcileAttempts: 1,
+        reconcileDelayMs: 0,
+    });
+    const stalledItem = { id: freshItem.id, replaceFile: () => new Promise(() => {}) };
+    let timeoutReported = false;
+    const result = await service.replaceFile(stalledItem, '/tmp/output.mp4', 4096, {
+        onTimeout: () => { timeoutReported = true; },
+    });
+    assert.equal(result.item, freshItem);
+    assert.equal(result.reconciled, true);
+    assert.equal(timeoutReported, true);
+});
+
+test('addFromPath and saveTags reject explicit Eagle failures', async () => {
+    const eagle = { item: { addFromPath: async () => false } };
+    const service = new EagleSaveService(eagle, { timeoutMs: 20 });
+    await assert.rejects(service.addFromPath('/tmp/output.mp4', {}), /Eagle 未建立新項目/);
+    await assert.rejects(service.saveTags({ save: async () => false }), /Eagle 未完成標籤更新/);
 });
 
 test('media-ready waits resolve immediately when ready', async () => {
