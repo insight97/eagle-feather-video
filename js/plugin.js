@@ -18,6 +18,7 @@ let compressionCancelling = false;
 let currentEstimateAbortController = null;
 let activeEstimatePromise = null;
 let activeSavePromises = new Map(); // itemId -> in-flight Eagle add/replace promise
+let bulkActionInProgress = false;
 let pendingResults = new Map(); // itemId -> { item, path, srcMeta, outMeta }, awaiting a save/discard decision
 let savedPreviews = new Map(); // itemId -> { path, srcMeta, outMeta }, already saved but kept around so the preview can still show it
 let probeCache = new Map(); // itemId -> Promise<srcMeta>, memoized ffprobe of the *original* file
@@ -194,7 +195,7 @@ function updateBatchActionsVisibility() {
     const actionableCount = Array.from(selectedForBulk)
         .filter((id) => pendingResults.has(id) && !activeSavePromises.has(id)).length;
     document.getElementById('selected-count').textContent = actionableCount;
-    setBatchButtonsDisabled(actionableCount === 0);
+    setBatchButtonsDisabled(bulkActionInProgress || actionableCount === 0);
 
     const totalRows = itemRows.size;
     const allSelected = totalRows > 0 && selectedForBulk.size === totalRows;
@@ -204,16 +205,25 @@ function updateBatchActionsVisibility() {
 
 // Applies mode ('new' | 'replace' | 'discard') to whichever selected rows
 // currently have a pending result -- unselected or already-resolved rows
-// are simply skipped. 'new'/'replace' save each item to Eagle independently
-// (no shared resource between them), so they run concurrently; 'discard' is
-// already synchronous local cleanup with nothing to await.
+// are simply skipped. Eagle serializes library writes and thumbnail work
+// internally; issuing many replaceFile calls at once can leave some promises
+// waiting on thumbnail generation after their files were already replaced.
+// Save one item at a time so Eagle's queue can settle between operations.
 async function applyBulkAction(mode) {
+    if (bulkActionInProgress) return;
     const itemIds = Array.from(selectedForBulk)
         .filter((id) => pendingResults.has(id) && !activeSavePromises.has(id));
-    setBatchButtonsDisabled(true);
-    if (mode === 'discard') itemIds.forEach(handleDiscardClick);
-    else await Promise.all(itemIds.map((id) => confirmSave(id, mode)));
-    updateBatchActionsVisibility(); // re-derives disabled state from what's left
+    bulkActionInProgress = true;
+    updateBatchActionsVisibility();
+    try {
+        if (mode === 'discard') itemIds.forEach(handleDiscardClick);
+        else {
+            for (const itemId of itemIds) await confirmSave(itemId, mode);
+        }
+    } finally {
+        bulkActionInProgress = false;
+        updateBatchActionsVisibility(); // re-derives disabled state from what's left
+    }
 }
 
 function log(message) {
