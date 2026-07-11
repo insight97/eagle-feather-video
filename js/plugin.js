@@ -402,6 +402,7 @@ function probeOriginal(item) {
 // ---- middle panel: synced dual video preview (original + result) ----
 
 let previewResultAvailable = false; // whether the currently active item has a compressed result to show/sync
+let previewDurationSec = 0; // ffprobe fallback when Chromium reports 0/Infinity (common while WebM metadata loads)
 
 function selectItem(itemId) {
     activeItemId = itemId;
@@ -745,7 +746,11 @@ function currentPreviewWindow() {
     if (previewMode === 'sample' && currentSample) {
         return { start: currentSample.start, duration: currentSample.duration };
     }
-    return { start: 0, duration: previewVideoOriginal.duration || 0 };
+    const mediaDuration = previewVideoOriginal.duration;
+    return {
+        start: 0,
+        duration: Number.isFinite(mediaDuration) && mediaDuration > 0 ? mediaDuration : previewDurationSec,
+    };
 }
 
 function seekPreviewTo(seconds) {
@@ -962,6 +967,7 @@ function renderActivePreview() {
 
     const item = selectedItems.find((it) => it.id === activeItemId);
     if (!item) {
+        previewDurationSec = 0;
         document.getElementById('estimate-size-result').textContent = '';
         document.getElementById('estimate-size-result').classList.remove('larger');
         title.textContent = '選擇左側影片以預覽';
@@ -1000,6 +1006,7 @@ function renderActivePreview() {
     document.getElementById('preview-tag-result').textContent = '壓縮後'; // undo enterSamplePreview()'s relabel, if any
 
     title.textContent = `${item.name}.${item.ext}`;
+    previewDurationSec = 0;
     document.getElementById('preview-seek').value = '0';
     document.getElementById('preview-time').textContent = '0:00 / 0:00';
     updatePreviewPlayPauseIcon();
@@ -1026,7 +1033,9 @@ function renderActivePreview() {
     metaOriginal.textContent = '讀取中...';
     probeOriginal(item).then((srcMeta) => {
         if (activeItemId !== requestedItemId) return; // selection moved on before this resolved
+        previewDurationSec = srcMeta.durationSec || 0;
         metaOriginal.textContent = metaLine({ ...srcMeta, sizeBytes: item.size });
+        handlePreviewTimeUpdate();
     }).catch(() => {
         if (activeItemId !== requestedItemId) return;
         metaOriginal.textContent = '讀取影片資訊失敗';
@@ -1774,6 +1783,14 @@ function cancelBatch() {
 
 // Aborts any in-flight job and waits for it to actually stop, so nothing
 // keeps running after the window closes.
+function waitAtMost(promise, timeoutMs) {
+    if (!promise) return Promise.resolve();
+    return Promise.race([
+        promise.catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, timeoutMs)),
+    ]);
+}
+
 async function forceStopAllWork() {
     const batchPromise = activeBatchPromise;
     if (currentAbortController && !currentAbortController.signal.aborted) {
@@ -1788,7 +1805,7 @@ async function forceStopAllWork() {
     }
     await Promise.all([
         batchPromise?.catch(() => {}),
-        activeEstimatePromise?.catch(() => {}),
+        waitAtMost(activeEstimatePromise, 1500),
     ]);
     await Promise.all(Array.from(activeSavePromises.values(), (promise) => promise.catch(() => {})));
 
@@ -1910,6 +1927,9 @@ eagle.onPluginCreate(async (plugin) => {
         // handles paused scrubbing for whichever original buffer is visible.
         video.addEventListener('timeupdate', () => {
             if (video === previewVideoOriginal && previewSyncFrameId === null) handlePreviewTimeUpdate();
+        });
+        video.addEventListener('durationchange', () => {
+            if (video === previewVideoOriginal && previewMode === 'normal') handlePreviewTimeUpdate();
         });
     });
     // Fallback loop signal when the encoded clip is fractionally shorter

@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { EagleSaveService } = require('../js/eagle-save-service');
 const { ItemStateStore } = require('../js/item-state-store');
-const { parseMediaDuration } = require('../js/ffmpeg-client');
+const { durationFromPacketCountData, parseMediaDuration } = require('../js/ffmpeg-client');
 const {
     applyTagRules,
     calculateSizeChange,
@@ -50,9 +50,11 @@ function loadPluginLogic() {
             previewVideoOriginalBuffer = state.buffer;
             previewVideoOriginal = state.original || state.primary;
             previewVideoResult = state.result;
+            previewDurationSec = state.durationSec || 0;
             previewZoom = state.zoom || { scale: 1, tx: 0, ty: 0 };
         },
         updatePreviewAudioSource,
+        waitAtMost,
         waitForPreviewVideoReady,
         zoomPreviewBy,
         shouldLoopSampleResult,
@@ -116,7 +118,21 @@ test('media duration falls back across ffprobe container and stream fields', () 
         format: {},
         streams: [{ duration: '4' }, { duration: '6.25' }],
     }), 6.25);
+    assert.equal(parseMediaDuration({
+        format: { size: '1250000', bit_rate: '1000000' },
+        streams: [],
+    }), 10);
     assert.equal(parseMediaDuration({ format: {}, streams: [] }), 0);
+});
+
+test('media duration can be calculated from a fallback packet count', () => {
+    assert.equal(durationFromPacketCountData({
+        streams: [{ nb_read_packets: '300', avg_frame_rate: '30000/1001' }],
+    }), 10.01);
+    assert.equal(durationFromPacketCountData({
+        streams: [{ nb_read_packets: '150', avg_frame_rate: '25/1' }],
+    }), 6);
+    assert.equal(durationFromPacketCountData({ streams: [] }), 0);
 });
 
 test('withTimeout returns completed work and bounds stalled work', async () => {
@@ -229,6 +245,13 @@ test('media-ready waits can be cancelled and cleanly reject', async () => {
     await assert.rejects(pending, (error) => error.code === 'MEDIA_CANCELLED');
 });
 
+test('shutdown waiting is bounded when analysis does not settle', async () => {
+    const { waitAtMost } = loadPluginLogic();
+    const startedAt = Date.now();
+    await waitAtMost(new Promise(() => {}), 5);
+    assert.ok(Date.now() - startedAt < 100);
+});
+
 function fakeVideo(overrides = {}) {
     return {
         currentTime: 0,
@@ -256,6 +279,13 @@ test('preview timeline switches between full video and sample windows', () => {
         result,
     });
     assert.deepEqual({ ...currentPreviewWindow() }, { start: 30, duration: 6 });
+});
+
+test('preview timeline falls back to probed duration for WebM Infinity metadata', () => {
+    const { currentPreviewWindow, setPreviewTestState } = loadPluginLogic();
+    const primary = fakeVideo({ duration: Infinity });
+    setPreviewTestState({ primary, buffer: fakeVideo(), result: fakeVideo(), durationSec: 42.5 });
+    assert.deepEqual({ ...currentPreviewWindow() }, { start: 0, duration: 42.5 });
 });
 
 test('sample seeking maps the original absolute time to result-relative time', () => {

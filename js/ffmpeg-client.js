@@ -44,6 +44,21 @@ function parseTimeBase(value) {
     return numerator > 0 && denominator > 0 ? numerator / denominator : 0;
 }
 
+function parseFrameRate(value) {
+    if (typeof value !== 'string') return 0;
+    if (value.includes('/')) return parseTimeBase(value);
+    const rate = Number(value);
+    return rate > 0 ? rate : 0;
+}
+
+function durationFromPacketCountData(data) {
+    const stream = data?.streams?.[0];
+    if (!stream) return 0;
+    const packetCount = Number(stream.nb_read_packets);
+    const frameRate = parseFrameRate(stream.avg_frame_rate) || parseFrameRate(stream.r_frame_rate);
+    return packetCount > 0 && frameRate > 0 ? packetCount / frameRate : 0;
+}
+
 function parseMediaDuration(data) {
     const format = data?.format || {};
     const formatDuration = Number(format.duration);
@@ -59,6 +74,11 @@ function parseMediaDuration(data) {
 
         const taggedDuration = parseDurationTag(stream.tags?.DURATION || stream.tags?.duration);
         if (taggedDuration > duration) duration = taggedDuration;
+    }
+    if (!(duration > 0)) {
+        const sizeBytes = Number(format.size);
+        const bitRate = Number(format.bit_rate);
+        if (sizeBytes > 0 && bitRate > 0) duration = sizeBytes * 8 / bitRate;
     }
     return Number.isFinite(duration) && duration > 0 ? duration : 0;
 }
@@ -185,10 +205,28 @@ class FFmpegClient {
         const format = data.format || {};
         const audioBitRate = parseInt(audioStream?.bit_rate || audioStream?.tags?.BPS || '0', 10) || 0;
 
+        let durationSec = parseMediaDuration(data);
+        if (!(durationSec > 0)) {
+            try {
+                const packetCountResult = await this._run(ffprobe, [
+                    '-v', 'error',
+                    '-select_streams', 'v:0',
+                    '-count_packets',
+                    '-show_entries', 'stream=nb_read_packets,avg_frame_rate,r_frame_rate',
+                    '-print_format', 'json',
+                    filePath,
+                ], { timeout: 10000 });
+                durationSec = durationFromPacketCountData(JSON.parse(packetCountResult.stdout));
+            } catch (_) {
+                // Leave duration at zero; callers that require it will report
+                // that this file has no usable timeline metadata.
+            }
+        }
+
         // audioCodec decides copy vs. re-encode; audioBitrateKbps keeps target-
         // size calculations accurate when the original stream is copied.
         return {
-            durationSec: parseMediaDuration(data),
+            durationSec,
             width: videoStream ? parseInt(videoStream.width, 10) : null,
             height: videoStream ? parseInt(videoStream.height, 10) : null,
             videoCodec: videoStream?.codec_name || null,
@@ -373,7 +411,7 @@ class FFmpegClient {
     // cleaning it up once that comparison is done (same temp-file lifecycle
     // as a real pending compression result).
     async estimateOutputSize({ inputPath, settings, durationSec, sourceAudioCodec, sourceAudioBitrateKbps, sampleStart, signal }) {
-        if (!durationSec || durationSec <= 0) throw new Error('durationSec is required to estimate output size');
+        if (!durationSec || durationSec <= 0) throw new Error('無法取得影片時長，無法進行測試壓縮');
         const { ffmpeg } = await this.getPaths();
         const profile = FORMAT_PROFILES[settings.format];
         if (!profile) throw new Error(`Unknown format: ${settings.format}`);
@@ -486,9 +524,9 @@ class FFmpegClient {
     // execFile already does spawn + buffer + exit-code handling. maxBuffer
     // raised from Node's 1MB default since ffprobe's JSON can exceed that
     // for files with many streams/chapters.
-    _run(binPath, args) {
+    _run(binPath, args, options = {}) {
         const execFile = require('util').promisify(require('child_process').execFile);
-        return execFile(binPath, args, { maxBuffer: 20 * 1024 * 1024 });
+        return execFile(binPath, args, { maxBuffer: 20 * 1024 * 1024, ...options });
     }
 }
 
@@ -538,4 +576,4 @@ function computeTargetVideoBitrateKbps(settings, durationSec, { container, sourc
     return videoKbps;
 }
 
-if (typeof module !== 'undefined') module.exports = { FFmpegClient, parseMediaDuration };
+if (typeof module !== 'undefined') module.exports = { FFmpegClient, durationFromPacketCountData, parseMediaDuration };
