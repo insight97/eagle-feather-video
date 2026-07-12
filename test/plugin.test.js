@@ -100,8 +100,11 @@ function loadPluginLogic() {
         activePreviewPair,
         currentPreviewWindow,
         getPreviewPairs: () => previewController.pairs,
-        getSampleLoopState: () => ({ activePreviewPairIndex: previewController.activePairIndex, preparedSamplePair }),
-        invalidateSamplePreparation: () => { sampleLoopGeneration++; },
+        getSampleLoopState: () => ({
+            activePreviewPairIndex: previewController.activePairIndex,
+            preparedSamplePair: previewController.preparedSamplePair,
+        }),
+        invalidateSamplePreparation: () => previewController.invalidateSamplePreparation(),
         loopSamplePreview,
         prepareSampleLoopPair,
         getPreviewZoom: () => ({ ...previewController.zoom }),

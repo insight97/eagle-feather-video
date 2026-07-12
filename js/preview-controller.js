@@ -12,6 +12,8 @@ class PreviewController {
         };
         this.playRequestId = 0;
         this.playPending = false;
+        this.samplePreparationGeneration = 0;
+        this.preparedSamplePair = null;
     }
 
     setPairs(pairs, activeIndex = 0) {
@@ -177,6 +179,61 @@ class PreviewController {
 
     finishPlayRequest(requestId) {
         if (this.isCurrentPlayRequest(requestId)) this.playPending = false;
+    }
+
+    invalidateSamplePreparation() {
+        this.samplePreparationGeneration++;
+        this.preparedSamplePair = null;
+        this.cancelReadyWaits('preparation');
+    }
+
+    shouldUseSampleBuffer(sample) {
+        return !!sample && String(sample.sourceExt || '').toLowerCase() !== 'webm';
+    }
+
+    async prepareSamplePair({ sample, activeOriginal, originalSrc, resultSrc, primeOriginal, getCurrentSample }) {
+        this.cancelReadyWaits('preparation');
+        const generation = this.samplePreparationGeneration;
+        const pair = this.inactivePair();
+        this.preparedSamplePair = null;
+        if (!pair || !this.shouldUseSampleBuffer(sample)) {
+            for (const video of [pair?.original, pair?.result].filter(Boolean)) {
+                video.removeAttribute('src');
+                video.load();
+            }
+            return false;
+        }
+
+        pair.original.src = originalSrc;
+        pair.result.src = resultSrc;
+        primeOriginal(pair.original);
+        const seekResultToStart = () => this._setTime(pair.result, 0, 0.01);
+        if (pair.result.readyState === pair.result.HAVE_NOTHING) {
+            pair.result.addEventListener('loadedmetadata', seekResultToStart, { once: true });
+        } else {
+            seekResultToStart();
+        }
+        try {
+            await Promise.all([pair.original, pair.result].map((video) => this.waitForReady(video, 'preparation')));
+            if (generation !== this.samplePreparationGeneration
+                || sample !== getCurrentSample()
+                || pair.original === activeOriginal) return false;
+            this.preparedSamplePair = pair;
+            return true;
+        } catch (_) {
+            return false;
+        }
+    }
+
+    takePreparedSamplePair(sample, activeOriginal) {
+        const pair = this.preparedSamplePair;
+        if (!pair || !sample || pair.original === activeOriginal) return null;
+        const ready = [pair.original, pair.result].every((video) => (
+            video.readyState >= video.HAVE_FUTURE_DATA && !video.seeking
+        ));
+        if (!ready || Math.abs(pair.original.currentTime - sample.start) > 0.1 || pair.result.currentTime > 0.1) return null;
+        this.preparedSamplePair = null;
+        return pair;
     }
 }
 

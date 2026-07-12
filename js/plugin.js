@@ -26,8 +26,6 @@ let previewSeeking = false; // true while the user is dragging the shared seek b
 let previewMode = 'normal'; // 'normal' | 'sample' -- see enterSamplePreview()/exitSamplePreview()
 let currentSample = null; // sample path/timeline/audio plus source format used by the loop strategy
 let sampleLoopInProgress = false;
-let sampleLoopGeneration = 0;
-let preparedSamplePair = null;
 let previewResyncInProgress = false;
 const previewPresentedMediaTimes = new WeakMap();
 let cancelPendingFrameWait = null;
@@ -676,50 +674,23 @@ function primeSampleOriginal(video) {
 }
 
 async function prepareSampleLoopPair() {
-    cancelPendingVideoReadyWaits('preparation');
-    const generation = sampleLoopGeneration;
     const sample = currentSample;
-    const pair = inactivePreviewPair();
-    preparedSamplePair = null;
-    if (!shouldUseSampleLoopBuffer(currentSample)) {
-        pair.original.removeAttribute('src');
-        pair.original.load();
-        pair.result.removeAttribute('src');
-        pair.result.load();
-        return false;
-    }
-    pair.original.src = previewVideoOriginal.currentSrc || previewVideoOriginal.src;
-    pair.result.src = fileUrlFor(sample.path);
-    primeSampleOriginal(pair.original);
-    const seekResultToStart = () => setVideoTime(pair.result, 0, 0.01);
-    if (pair.result.readyState === pair.result.HAVE_NOTHING) {
-        pair.result.addEventListener('loadedmetadata', seekResultToStart, { once: true });
-    } else {
-        seekResultToStart();
-    }
-    try {
-        await Promise.all([pair.original, pair.result].map((video) => waitForPreviewVideoReady(video, 'preparation')));
-        if (generation !== sampleLoopGeneration || sample !== currentSample || pair.original === previewVideoOriginal) return false;
-        preparedSamplePair = pair;
-        return true;
-    } catch (_) {
-        return false;
-    }
+    return previewController.prepareSamplePair({
+        sample,
+        activeOriginal: previewVideoOriginal,
+        originalSrc: previewVideoOriginal.currentSrc || previewVideoOriginal.src,
+        resultSrc: fileUrlFor(sample.path),
+        primeOriginal: primeSampleOriginal,
+        getCurrentSample: () => currentSample,
+    });
 }
 
 function shouldUseSampleLoopBuffer(sample) {
-    return !!sample && String(sample.sourceExt || '').toLowerCase() !== 'webm';
+    return previewController.shouldUseSampleBuffer(sample);
 }
 
 function takePreparedSamplePair() {
-    const pair = preparedSamplePair;
-    if (!pair || pair.original === previewVideoOriginal) return null;
-    const ready = [pair.original, pair.result].every((video) => (
-        video.readyState >= video.HAVE_FUTURE_DATA && !video.seeking
-    ));
-    if (!ready || Math.abs(pair.original.currentTime - currentSample.start) > 0.1 || pair.result.currentTime > 0.1) return null;
-    preparedSamplePair = null;
-    return pair;
+    return previewController.takePreparedSamplePair(currentSample, previewVideoOriginal);
 }
 
 function pausePreviewPlayback() {
@@ -980,14 +951,13 @@ function enterSamplePreview() {
     applyPreviewZoom();
     pausePreviewPlayback();
     seekPreviewTo(currentSample.start);
-    sampleLoopGeneration++;
+    previewController.invalidateSamplePreparation();
     prepareSampleLoopPair();
     updatePreviewPlayPauseIcon();
 }
 
 function resetSampleMode() {
-    sampleLoopGeneration++;
-    preparedSamplePair = null;
+    previewController.invalidateSamplePreparation();
     cancelPendingVideoReadyWaits('preparation');
     previewMode = 'normal';
     updateSampleButtonState();
