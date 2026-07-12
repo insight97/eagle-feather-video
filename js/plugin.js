@@ -140,6 +140,7 @@ function setupMarqueeSelect(panelEl, marqueeEl) {
     trackDrag(panelEl, {
         shouldStart: (event) => event.button === 0 && !event.target.closest('li, button, input, summary'),
         onStart: (event) => {
+            document.getElementById('item-list').focus();
             draggedEnough = false;
             startX = event.clientX;
             startY = event.clientY;
@@ -329,6 +330,7 @@ function updateStartButtonState() {
 function buildItemRow(item) {
     const li = document.createElement('li');
     li.dataset.id = item.id;
+    li.tabIndex = 0;
 
     const thumbnail = document.createElement('img');
     thumbnail.className = 'thumb';
@@ -1122,6 +1124,10 @@ function isTypingTarget(el) {
     return el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA';
 }
 
+function isItemListFocusTarget(el) {
+    return !!el.closest?.('#item-list');
+}
+
 function seekPreviewBy(deltaSeconds) {
     const { start, duration } = currentPreviewWindow();
     if (duration <= 0) return;
@@ -1187,7 +1193,7 @@ function removeSelectedItemsFromList() {
 
 function setupKeyboardShortcuts() {
     document.addEventListener('keydown', (event) => {
-        if (isTypingTarget(event.target)) return;
+        if (isTypingTarget(event.target) && event.target.id !== 'preview-seek') return;
 
         if (event.code === 'Space' || (event.code === 'Enter' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey)) {
             if (!event.repeat) togglePreviewPlayPause();
@@ -1205,7 +1211,7 @@ function setupKeyboardShortcuts() {
             document.getElementById('start-selected-button').click();
         } else if (event.ctrlKey && event.code === 'Delete') {
             if (activeItemId) handleDiscardClick(activeItemId);
-        } else if (event.code === 'Delete') {
+        } else if (event.code === 'Delete' && isItemListFocusTarget(event.target)) {
             removeSelectedItemsFromList();
         } else if (event.ctrlKey && event.code === 'End') {
             if (activeItemId) confirmSave(activeItemId, 'replace');
@@ -1790,6 +1796,7 @@ function setupSelectionEvents() {
     document.getElementById('item-list').addEventListener('click', (event) => {
         const li = event.target.closest('li');
         if (!li) return;
+        li.focus();
         const itemId = li.dataset.id;
         if (event.shiftKey && selectionAnchorId) {
             selectRange(selectionAnchorId, itemId);
@@ -1808,6 +1815,7 @@ function setupSelectionEvents() {
         const allSelected = itemRows.size > 0 && selectedForBulk.size === itemRows.size;
         selectedForBulk = allSelected ? new Set() : new Set(itemRows.keys());
         updateBatchActionsVisibility();
+        document.getElementById('item-list').focus();
     });
     document.getElementById('batch-new').addEventListener('click', () => applyBulkAction('new'));
     document.getElementById('batch-replace').addEventListener('click', () => applyBulkAction('replace'));
