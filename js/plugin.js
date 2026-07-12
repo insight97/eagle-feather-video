@@ -2,6 +2,7 @@ const STORAGE_KEY_LEFT_WIDTH = 'video-compressor:leftWidth';
 const STORAGE_KEY_RIGHT_WIDTH = 'video-compressor:rightWidth';
 const STORAGE_KEY_SETTINGS = 'video-compressor:settings';
 const STORAGE_KEY_PREVIEW_LAYOUT = 'video-compressor:previewLayout';
+const TEMP_ORPHAN_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 const ffmpegClient = new FFmpegClient();
 const eagleSaveService = new EagleSaveService(eagle);
@@ -51,14 +52,23 @@ function clamp(value, min, max) {
     return Math.min(max, Math.max(min, value));
 }
 
-function deleteTempFile(path, attemptsLeft = 3) {
-    if (!path) return;
-    require('fs').unlink(path, (err) => {
-        if (!err || err.code === 'ENOENT' || attemptsLeft <= 1) return;
-        // Chromium can briefly retain a handle after a video src changes.
-        // Retry instead of permanently leaking a potentially large output.
-        setTimeout(() => deleteTempFile(path, attemptsLeft - 1), 250);
-    });
+function deleteTempFile(path) {
+    const deleter = globalThis.deleteFileWithRetry;
+    return typeof deleter === 'function'
+        ? deleter(path)
+        : Promise.resolve({ deleted: false, skipped: true });
+}
+
+async function cleanupOrphanedTempFilesAtStartup() {
+    const cleaner = globalThis.cleanupOrphanedTempFiles;
+    if (typeof cleaner !== 'function') return null;
+
+    const result = await cleaner({ olderThanMs: TEMP_ORPHAN_MAX_AGE_MS });
+    if (result.deleted > 0) log(`啟動時清理 ${result.deleted} 個舊暫存檔`);
+    if (result.failed.length > 0) {
+        log(`有 ${result.failed.length} 個舊暫存檔無法清理，將稍後重試`);
+    }
+    return result;
 }
 
 function getItemRow(itemId) {
@@ -67,8 +77,7 @@ function getItemRow(itemId) {
 
 function discardPendingResult(itemId) {
     const pending = itemStateStore.discardPending(itemId);
-    if (!pending) return;
-    deleteTempFile(pending.path);
+    return pending ? deleteTempFile(pending.path) : Promise.resolve();
 }
 
 // Shared post-resolution cleanup for a row that just left the "pending
@@ -187,8 +196,9 @@ function setupMarqueeSelect(panelEl, marqueeEl) {
     }, true);
 }
 
-function clearAllTempPreviews() {
-    for (const result of itemStateStore.clearResults()) deleteTempFile(result.path);
+async function clearAllTempPreviews() {
+    const deletions = itemStateStore.clearResults().map((result) => deleteTempFile(result.path));
+    await Promise.all(deletions);
     updateBatchActionsVisibility();
 }
 
@@ -868,9 +878,10 @@ function shouldLoopSampleResult(video) {
 // ---- sample-estimate comparison mode ----
 
 function discardCurrentSample() {
-    if (!currentSample) return;
-    deleteTempFile(currentSample.path);
+    if (!currentSample) return Promise.resolve();
+    const samplePath = currentSample.path;
     currentSample = null;
+    return deleteTempFile(samplePath);
 }
 
 function updateSampleButtonState() {
@@ -1182,7 +1193,7 @@ function removeSelectedItemsFromList() {
     for (const itemId of removableIds) {
         discardPendingResult(itemId);
         const state = itemStateStore.remove(itemId);
-        if (state?.saved) deleteTempFile(state.saved.path);
+        if (state?.saved) void deleteTempFile(state.saved.path);
         probeCache.delete(itemId);
         estimateResults.delete(itemId);
         selectedForBulk.delete(itemId);
@@ -1258,10 +1269,10 @@ function showPreview(item, outputPath, { srcMeta, outMeta, tagRules }) {
     // already-saved result would otherwise leak the previous temp file when
     // this overwrites it.
     const previousPending = itemStateStore.getPending(item.id);
-    if (previousPending) deleteTempFile(previousPending.path);
+    if (previousPending) void deleteTempFile(previousPending.path);
     const previousSaved = itemStateStore.getSaved(item.id);
     if (previousSaved) {
-        deleteTempFile(previousSaved.path);
+        void deleteTempFile(previousSaved.path);
     }
     itemStateStore.setPending(item.id, { item, path: outputPath, srcMeta, outMeta, tagRules });
 
@@ -1603,12 +1614,12 @@ async function estimateActiveItemSize() {
         if (activeItemId !== item.id) {
             // Selection moved on while this was running -- the sample no
             // longer corresponds to what's on screen, so just discard it.
-            deleteTempFile(result.samplePath);
+            void deleteTempFile(result.samplePath);
             setEstimateResult(item.id, '');
             return;
         }
 
-        discardCurrentSample(); // replace whatever sample (if any) was already loaded
+        void discardCurrentSample(); // replace whatever sample (if any) was already loaded
         currentSample = {
             itemId: item.id,
             path: result.samplePath,
@@ -1690,7 +1701,7 @@ async function compressOneItem(item, settings, signal) {
             log(`失敗: ${item.name} - ${err.message}`);
         }
     } finally {
-        if (outPath && !outputRetainedForPreview) deleteTempFile(outPath);
+        if (outPath && !outputRetainedForPreview) await deleteTempFile(outPath);
     }
 }
 
@@ -1760,8 +1771,8 @@ async function forceStopAllWork() {
     await Promise.all(Array.from(activeSavePromises.values(), (promise) => promise.catch(() => {})));
 
     releasePreviewMediaSources();
-    clearAllTempPreviews();
-    discardCurrentSample();
+    await clearAllTempPreviews();
+    await discardCurrentSample();
 }
 
 function confirmDiscardPendingResults() {
@@ -1944,6 +1955,25 @@ eagle.onPluginCreate(async (plugin) => {
     // leaving it running in the background with no way to see/cancel it, and
     // clean up any unsaved preview temp files either way.
     let readyToClose = false;
+    let closeCleanupPromise = null;
+    const beginCloseCleanup = () => {
+        if (!closeCleanupPromise) {
+            closeCleanupPromise = forceStopAllWork().finally(() => {
+                closeCleanupPromise = null;
+            });
+        }
+        return closeCleanupPromise;
+    };
+
+    // Eagle exposes a plugin-specific exit hook. Keep beforeunload below for
+    // the confirmation dialog, but use this hook as an additional cleanup
+    // trigger whenever there are no pending results that need confirmation.
+    if (typeof eagle.onPluginBeforeExit === 'function') {
+        eagle.onPluginBeforeExit(() => {
+            if (itemStateStore.pendingCount() === 0) void beginCloseCleanup();
+        });
+    }
+
     window.onbeforeunload = (event) => {
         if (readyToClose) return; // second pass, after cleanup: let it close
         if (!compressionScheduler.active && !currentEstimateAbortController && !currentSample
@@ -1953,7 +1983,7 @@ eagle.onPluginCreate(async (plugin) => {
             return (event.returnValue = false);
         }
 
-        forceStopAllWork().finally(() => {
+        beginCloseCleanup().finally(() => {
             readyToClose = true;
             // Removing the handler is more reliable than depending on a
             // second beforeunload pass observing readyToClose, especially in
@@ -1966,7 +1996,11 @@ eagle.onPluginCreate(async (plugin) => {
 
     // Independent: one reads the current Eagle selection, the other checks
     // the FFmpeg dependency plugin -- no reason to pay their latency serially.
-    await Promise.all([loadSelectedItems(), checkFfmpeg()]);
+    await Promise.all([
+        loadSelectedItems(),
+        checkFfmpeg(),
+        cleanupOrphanedTempFilesAtStartup(),
+    ]);
     // NVENC detection needs a working ffmpeg binary to test against.
     if (ffmpegReady) await detectAndApplyNvenc();
 });

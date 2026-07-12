@@ -34,6 +34,7 @@ npm test
 Eagle 會從 `manifest.json` 開啟 `index.html`。腳本載入順序如下：
 
 ```text
+temp-file-utils.js
 ffmpeg-client.js
 compression-utils.js
 eagle-save-service.js
@@ -47,6 +48,7 @@ plugin.js
 
 - `js/plugin.js`：Eagle 生命週期、DOM 事件與各模組協調。
 - `js/ffmpeg-client.js`：ffprobe、FFmpeg 參數、壓縮、試壓及進度解析。
+- `js/temp-file-utils.js`：暫存檔的可等待刪除、Windows 鎖檔重試與啟動時孤兒檔清理。
 - `js/compression-scheduler.js`：批次佇列、並行數、取消與 session 狀態。
 - `js/preview-controller.js`：雙 buffer、同步播放、sample loop、seek、縮放與媒體資源管理。
 - `js/eagle-save-service.js`：新增、覆蓋、標籤儲存與 timeout reconciliation。

@@ -1,8 +1,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
+const { cleanupOrphanedTempFiles, deleteFileWithRetry } = require('../js/temp-file-utils');
 const { EagleSaveService } = require('../js/eagle-save-service');
 const { ItemStateStore } = require('../js/item-state-store');
 const { CompressionScheduler } = require('../js/compression-scheduler');
@@ -110,8 +112,11 @@ function loadPluginLogic() {
             item: {},
             onPluginCreate() {},
             onPluginRun() {},
+            onPluginBeforeExit() {},
         },
         setTimeout,
+        cleanupOrphanedTempFiles,
+        deleteFileWithRetry,
         applyTagRules,
         calculateSizeChange,
         formatBytes,
@@ -381,6 +386,48 @@ test('shutdown waiting is bounded when analysis does not settle', async () => {
     const startedAt = Date.now();
     await waitAtMost(new Promise(() => {}), 5);
     assert.ok(Date.now() - startedAt < 100);
+});
+
+test('temporary file deletion is awaitable and idempotent', async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eagle-compress-test-'));
+    const filePath = path.join(tempDir, 'eagle-compress-output.mp4');
+    fs.writeFileSync(filePath, 'temporary output');
+
+    try {
+        assert.deepEqual(await deleteFileWithRetry(filePath), { deleted: true });
+        assert.equal(fs.existsSync(filePath), false);
+        assert.deepEqual(await deleteFileWithRetry(filePath), { deleted: true });
+    } finally {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+});
+
+test('startup cleanup removes only stale owned temp files', async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eagle-compress-test-'));
+    const now = Date.now();
+    const stalePath = path.join(tempDir, 'eagle-compress-old.mp4');
+    const freshPath = path.join(tempDir, 'eagle-compress-fresh.mp4');
+    const unrelatedPath = path.join(tempDir, 'other-app-file.tmp');
+    fs.writeFileSync(stalePath, 'stale');
+    fs.writeFileSync(freshPath, 'fresh');
+    fs.writeFileSync(unrelatedPath, 'unrelated');
+    fs.utimesSync(stalePath, new Date(now - 120_000), new Date(now - 120_000));
+    fs.utimesSync(freshPath, new Date(now - 1_000), new Date(now - 1_000));
+
+    try {
+        const result = await cleanupOrphanedTempFiles({
+            tempDir,
+            olderThanMs: 60_000,
+            now,
+        });
+        assert.equal(result.deleted, 1);
+        assert.equal(result.failed.length, 0);
+        assert.equal(fs.existsSync(stalePath), false);
+        assert.equal(fs.existsSync(freshPath), true);
+        assert.equal(fs.existsSync(unrelatedPath), true);
+    } finally {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+    }
 });
 
 function fakeVideo(overrides = {}) {

@@ -2,6 +2,17 @@
 // and drives ffmpeg/ffprobe via child_process. No network calls -- everything
 // runs against local binaries whose paths Eagle resolves for us.
 
+const localTempFileUtils = typeof module !== 'undefined' && module.exports
+    ? require('./temp-file-utils')
+    : null;
+
+function deleteFfmpegTempFile(filePath) {
+    const deleter = typeof globalThis.deleteFileWithRetry === 'function'
+        ? globalThis.deleteFileWithRetry
+        : localTempFileUtils?.deleteFileWithRetry;
+    return deleter ? deleter(filePath) : Promise.resolve({ deleted: false, skipped: true });
+}
+
 // Single source of truth for everything that varies by output format --
 // container/extension, video codec, which speed-vs-quality flag that codec
 // takes (x264/x265 use -preset, libvpx-vp9 uses -cpu-used), and audio codec.
@@ -383,7 +394,7 @@ class FFmpegClient {
                     durationSec, onProgress: (p) => onProgress?.({ ...p, percent: 50 + p.percent / 2 }), signal,
                 });
             } finally {
-                this._cleanupPassLogs(passLogPrefix);
+                await this._cleanupPassLogs(passLogPrefix);
             }
         } else {
             await this._spawnFfmpeg(ffmpeg, this.buildArgs(settings, { inputPath, outputPath, durationSec, sourceAudioCodec, sourceAudioBitrateKbps }), {
@@ -455,7 +466,7 @@ class FFmpegClient {
         try {
             await this._spawnFfmpeg(ffmpeg, sampleArgs, { durationSec: sampleDurationSec, signal });
         } catch (err) {
-            fs.unlink(samplePath, () => {}); // best-effort cleanup of a failed/partial sample
+            await deleteFfmpegTempFile(samplePath);
             throw err;
         }
 
@@ -464,11 +475,9 @@ class FFmpegClient {
         return { estimatedBytes, samplePath, sampleStart: resolvedStart, sampleDurationSec };
     }
 
-    _cleanupPassLogs(passLogPrefix) {
-        const fs = require('fs');
-        for (const suffix of ['-0.log', '-0.log.mbtree', '-0.log.cutree']) {
-            fs.unlink(`${passLogPrefix}${suffix}`, () => {});
-        }
+    async _cleanupPassLogs(passLogPrefix) {
+        await Promise.all(['-0.log', '-0.log.mbtree', '-0.log.cutree']
+            .map((suffix) => deleteFfmpegTempFile(`${passLogPrefix}${suffix}`)));
     }
 
     _spawnFfmpeg(ffmpegPath, args, { durationSec, onProgress, signal }) {
