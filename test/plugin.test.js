@@ -46,6 +46,7 @@ function loadPluginLogic() {
         presentFirstPreviewFrame,
         primeFirstPreviewFrame,
         previewDriftPlaybackRate,
+        releasePreviewMediaSources,
         restorePreviewTime,
         seekPreviewTo,
         setPreviewTestState: (state) => {
@@ -386,6 +387,31 @@ test('preview audio uses one source and falls back to the original', () => {
     assert.equal(primary.muted, false);
     assert.equal(buffer.muted, false);
     assert.equal(result.muted, true);
+});
+
+test('preview media cleanup releases both active and buffered pairs', () => {
+    const { context, releasePreviewMediaSources, setPreviewTestState } = loadPluginLogic();
+    context.document = { getElementById: () => ({ dataset: {}, setAttribute() {}, title: '' }) };
+    const videos = Array.from({ length: 4 }, () => fakeVideo({
+        paused: false,
+        removeCalls: 0,
+        loadCalls: 0,
+        pause() { this.paused = true; },
+        removeAttribute(name) { if (name === 'src') this.removeCalls++; },
+        load() { this.loadCalls++; },
+    }));
+    setPreviewTestState({
+        primary: videos[0],
+        buffer: videos[1],
+        result: videos[2],
+        resultBuffer: videos[3],
+    });
+    releasePreviewMediaSources();
+    videos.forEach((video) => {
+        assert.equal(video.paused, true);
+        assert.equal(video.removeCalls, 1);
+        assert.equal(video.loadCalls, 1);
+    });
 });
 
 test('preview pairs switch original and result buffers atomically', () => {

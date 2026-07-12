@@ -1115,8 +1115,7 @@ function renderActivePreview(resumeTime = null, preserveZoom = false) {
         controls.hidden = true;
         compare.hidden = true;
         actions.hidden = true;
-        originalPreviewVideos().forEach((video) => video.removeAttribute('src'));
-        previewVideoResult.removeAttribute('src');
+        releasePreviewMediaSources();
         previewResultAvailable = false;
         updatePreviewAudioSource(false);
         return;
