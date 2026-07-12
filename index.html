@@ -16,39 +16,8 @@
 
         <main id="workspace">
             <section id="left-panel" class="panel">
-                <div class="left-panel-header">
-                    <h3>選取的影片 (<span id="item-count">0</span>)</h3>
-                    <button id="selection-help-toggle" type="button" aria-expanded="false" title="操作說明">?</button>
-                </div>
-                <div id="selection-help-popover" hidden>
-                    <section>
-                        <h4>選取操作</h4>
-                        <dl>
-                            <div><dt>點擊</dt><dd>選取單支影片</dd></div>
-                            <div><dt><kbd>Ctrl/Cmd</kbd> + 點擊</dt><dd>加選或取消選取</dd></div>
-                            <div><dt><kbd>Shift</kbd> + 點擊</dt><dd>選取範圍</dd></div>
-                            <div><dt>空白處拖曳</dt><dd>框選影片</dd></div>
-                        </dl>
-                    </section>
-                    <section>
-                        <h4>快捷鍵</h4>
-                        <dl>
-                            <div><dt><kbd>Space</kbd> / <kbd>Enter</kbd></dt><dd>播放／暫停</dd></div>
-                            <div><dt><kbd>←</kbd> / <kbd>→</kbd></dt><dd>切換影片</dd></div>
-                            <div><dt><kbd>↑</kbd> / <kbd>↓</kbd></dt><dd>移動預覽</dd></div>
-                            <div><dt><kbd>Ctrl</kbd> + <kbd>←</kbd> / <kbd>→</kbd></dt><dd>調整進度</dd></div>
-                            <div><dt><kbd>Ctrl</kbd> + <kbd>↑</kbd> / <kbd>↓</kbd></dt><dd>調整音量</dd></div>
-                            <div><dt><kbd>Ctrl</kbd> + <kbd>\</kbd></dt><dd>測試壓縮</dd></div>
-                            <div><dt><kbd>Ctrl</kbd> + <kbd>Enter</kbd></dt><dd>壓縮選取影片</dd></div>
-                            <div><dt><kbd>Ctrl</kbd> + <kbd>PageUp/PageDown</kbd></dt><dd>縮放預覽</dd></div>
-                            <div><dt><kbd>Delete</kbd></dt><dd>從清單移除</dd></div>
-                            <div><dt><kbd>Ctrl</kbd> + <kbd>Delete</kbd></dt><dd>捨棄結果</dd></div>
-                            <div><dt><kbd>Ctrl</kbd> + <kbd>End</kbd></dt><dd>覆蓋原檔</dd></div>
-                            <div><dt><kbd>Ctrl</kbd> + <kbd>Insert</kbd></dt><dd>新增項目</dd></div>
-                        </dl>
-                    </section>
-                </div>
                 <div id="batch-actions" hidden>
+                    <h3>壓縮完成影片</h3>
                     <div class="batch-toolbar-header">
                         <button id="select-all-button">全選</button>
                         <span>已選 <span id="selected-count">0</span> / 待確認 <span id="pending-count">0</span></span>
@@ -59,7 +28,41 @@
                         <button id="batch-discard" class="discard" disabled>捨棄</button>
                     </div>
                 </div>
-                <ul id="item-list"></ul>
+                <div id="video-list-section">
+                    <div class="left-panel-header">
+                        <h3>選取的影片 (<span id="item-count">0</span>)</h3>
+                        <button id="selection-help-toggle" type="button" aria-expanded="false" title="操作說明">?</button>
+                    </div>
+                    <div id="selection-help-popover" hidden>
+                        <section>
+                            <h4>選取操作</h4>
+                            <dl>
+                                <div><dt>點擊</dt><dd>選取單支影片</dd></div>
+                                <div><dt><kbd>Ctrl/Cmd</kbd> + 點擊</dt><dd>加選或取消選取</dd></div>
+                                <div><dt><kbd>Shift</kbd> + 點擊</dt><dd>選取範圍</dd></div>
+                                <div><dt>空白處拖曳</dt><dd>框選影片</dd></div>
+                            </dl>
+                        </section>
+                        <section>
+                            <h4>快捷鍵</h4>
+                            <dl>
+                                <div><dt><kbd>Space</kbd> / <kbd>Enter</kbd></dt><dd>播放／暫停</dd></div>
+                                <div><dt><kbd>←</kbd> / <kbd>→</kbd></dt><dd>切換影片</dd></div>
+                                <div><dt><kbd>↑</kbd> / <kbd>↓</kbd></dt><dd>移動預覽</dd></div>
+                                <div><dt><kbd>Ctrl</kbd> + <kbd>←</kbd> / <kbd>→</kbd></dt><dd>調整進度</dd></div>
+                                <div><dt><kbd>Ctrl</kbd> + <kbd>↑</kbd> / <kbd>↓</kbd></dt><dd>調整音量</dd></div>
+                                <div><dt><kbd>Ctrl</kbd> + <kbd>\</kbd></dt><dd>測試壓縮</dd></div>
+                                <div><dt><kbd>Ctrl</kbd> + <kbd>Enter</kbd></dt><dd>壓縮選取影片</dd></div>
+                                <div><dt><kbd>Ctrl</kbd> + <kbd>PageUp/PageDown</kbd></dt><dd>縮放預覽</dd></div>
+                                <div><dt><kbd>Delete</kbd></dt><dd>從清單移除</dd></div>
+                                <div><dt><kbd>Ctrl</kbd> + <kbd>Delete</kbd></dt><dd>捨棄結果</dd></div>
+                                <div><dt><kbd>Ctrl</kbd> + <kbd>End</kbd></dt><dd>覆蓋原檔</dd></div>
+                                <div><dt><kbd>Ctrl</kbd> + <kbd>Insert</kbd></dt><dd>新增項目</dd></div>
+                            </dl>
+                        </section>
+                    </div>
+                    <ul id="item-list"></ul>
+                </div>
                 <div id="marquee-select" hidden></div>
             </section>
 
