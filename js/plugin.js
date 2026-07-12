@@ -546,9 +546,7 @@ function updatePreviewPlayPauseIcon() {
 }
 
 function updatePreviewAudioSource(resultHasAudio) {
-    const useResultAudio = previewResultAvailable && resultHasAudio;
-    originalPreviewVideos().forEach((video) => { video.muted = useResultAudio; });
-    resultPreviewVideos().forEach((video) => { video.muted = !useResultAudio; });
+    previewController.updateAudioSource({ resultAvailable: previewResultAvailable, resultHasAudio });
 }
 
 // A readyState check alone is insufficient after assigning currentTime:
@@ -639,15 +637,15 @@ function presentedVideoTime(video) {
 }
 
 function originalPreviewVideos() {
-    return previewController.pairs.map((pair) => pair.original).filter(Boolean);
+    return previewController.originalVideos();
 }
 
 function resultPreviewVideos() {
-    return previewController.pairs.map((pair) => pair.result).filter(Boolean);
+    return previewController.resultVideos();
 }
 
 function allPreviewVideos() {
-    return [...originalPreviewVideos(), ...resultPreviewVideos()];
+    return previewController.allVideos();
 }
 
 function activePreviewPair() {
@@ -777,20 +775,14 @@ function pausePreviewPlayback() {
     cancelPendingVideoReadyWaits('playback');
     cancelPendingVideoReadyWaits('resync');
     cancelPendingFrameWait?.();
-    allPreviewVideos().forEach((video) => {
-        video.pause();
-        video.playbackRate = 1;
-    });
+    previewController.pause();
     updatePreviewPlayPauseIcon();
 }
 
 function releasePreviewMediaSources() {
     pausePreviewPlayback();
     cancelPendingVideoReadyWaits('preparation');
-    allPreviewVideos().forEach((video) => {
-        video.removeAttribute('src');
-        video.load();
-    });
+    previewController.releaseSources();
 }
 
 async function playPreviewInSync() {
@@ -848,15 +840,11 @@ function currentPreviewWindow() {
 }
 
 function seekPreviewTo(seconds) {
-    previewVideoOriginal.playbackRate = 1;
-    previewVideoResult.playbackRate = 1;
-    setVideoTime(previewVideoOriginal, seconds);
-    if (previewResultAvailable) {
-        // In sample mode the result is a short clip of just that slice, on
-        // its own 0-based timeline -- offset by the window's start instead
-        // of mirroring the original's absolute time.
-        setVideoTime(previewVideoResult, previewMode === 'sample' ? seconds - currentSample.start : seconds);
-    }
+    previewController.seek(seconds, {
+        resultAvailable: previewResultAvailable,
+        mode: previewMode,
+        sample: currentSample,
+    });
 }
 
 function previewDriftPlaybackRate(drift) {
