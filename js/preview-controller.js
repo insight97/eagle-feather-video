@@ -1,9 +1,17 @@
 class PreviewController {
-    constructor() {
+    constructor({ mediaReadyTimeoutMs = 10000 } = {}) {
         this.pairs = [];
         this.activePairIndex = 0;
         this.zoom = { scale: 1, tx: 0, ty: 0 };
         this.durationSec = 0;
+        this.mediaReadyTimeoutMs = mediaReadyTimeoutMs;
+        this.pendingReadyCancels = {
+            playback: new Set(),
+            preparation: new Set(),
+            resync: new Set(),
+        };
+        this.playRequestId = 0;
+        this.playPending = false;
     }
 
     setPairs(pairs, activeIndex = 0) {
@@ -105,6 +113,70 @@ class PreviewController {
 
     _setTime(video, seconds, tolerance) {
         if (Math.abs(video.currentTime - seconds) > tolerance) video.currentTime = seconds;
+    }
+
+    waitForReady(video, scope = 'playback') {
+        if (!video.seeking && video.readyState >= video.HAVE_FUTURE_DATA) return Promise.resolve();
+        const pendingCancels = this.pendingReadyCancels[scope];
+        if (!pendingCancels) return Promise.reject(new Error(`未知的媒體等待範圍：${scope}`));
+
+        return new Promise((resolve, reject) => {
+            let timer;
+            const cleanup = () => {
+                clearTimeout(timer);
+                video.removeEventListener('canplay', checkReady);
+                video.removeEventListener('seeked', checkReady);
+                video.removeEventListener('error', onError);
+                pendingCancels.delete(cancel);
+            };
+            const checkReady = () => {
+                if (video.seeking || video.readyState < video.HAVE_FUTURE_DATA) return;
+                cleanup();
+                resolve();
+            };
+            const onError = () => {
+                cleanup();
+                reject(video.error || new Error('影片無法播放'));
+            };
+            const cancel = () => {
+                cleanup();
+                const error = new Error('預覽載入已取消');
+                error.code = 'MEDIA_CANCELLED';
+                reject(error);
+            };
+            video.addEventListener('canplay', checkReady);
+            video.addEventListener('seeked', checkReady);
+            video.addEventListener('error', onError, { once: true });
+            pendingCancels.add(cancel);
+            timer = setTimeout(() => {
+                cleanup();
+                const error = new Error('影片載入逾時');
+                error.code = 'MEDIA_TIMEOUT';
+                reject(error);
+            }, this.mediaReadyTimeoutMs);
+        });
+    }
+
+    cancelReadyWaits(scope = 'playback') {
+        const pendingCancels = this.pendingReadyCancels[scope];
+        if (!pendingCancels) return;
+        for (const cancel of Array.from(pendingCancels)) cancel();
+    }
+
+    beginPlayRequest() {
+        this.playPending = true;
+        return ++this.playRequestId;
+    }
+
+    invalidatePlayRequest() {
+        this.playPending = false;
+        this.playRequestId++;
+    }
+
+    isCurrentPlayRequest(requestId) { return requestId === this.playRequestId; }
+
+    finishPlayRequest(requestId) {
+        if (this.isCurrentPlayRequest(requestId)) this.playPending = false;
     }
 }
 

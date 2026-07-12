@@ -25,19 +25,12 @@ let previewVideoResult = null;
 let previewSeeking = false; // true while the user is dragging the shared seek bar, so timeupdate doesn't fight the drag
 let previewMode = 'normal'; // 'normal' | 'sample' -- see enterSamplePreview()/exitSamplePreview()
 let currentSample = null; // sample path/timeline/audio plus source format used by the loop strategy
-let previewPlayRequestId = 0; // invalidates async ready/seek waits when playback is paused or reloaded
-let previewPlayPending = false;
 let sampleLoopInProgress = false;
 let sampleLoopGeneration = 0;
 let preparedSamplePair = null;
 let previewResyncInProgress = false;
 const previewPresentedMediaTimes = new WeakMap();
 let cancelPendingFrameWait = null;
-const pendingVideoReadyCancels = {
-    playback: new Set(),
-    preparation: new Set(),
-    resync: new Set(),
-};
 let previewFramePriming = false;
 const compressionScheduler = new CompressionScheduler({
     runJob: ({ item, settings }, signal) => compressOneItem(item, settings, signal),
@@ -538,7 +531,7 @@ function setupPreviewDrag(viewport) {
 
 function updatePreviewPlayPauseIcon() {
     const button = document.getElementById('preview-play-pause');
-    const state = previewVideoOriginal.paused && !previewPlayPending ? 'play' : 'pause';
+    const state = previewVideoOriginal.paused && !previewController.playPending ? 'play' : 'pause';
     const label = state === 'play' ? '播放' : '暫停';
     button.dataset.state = state;
     button.setAttribute('aria-label', label);
@@ -553,51 +546,11 @@ function updatePreviewAudioSource(resultHasAudio) {
 // Chromium can retain HAVE_FUTURE_DATA while an asynchronous seek is still
 // in progress. Starting then is what lets one side resume at the old time.
 function waitForPreviewVideoReady(video, scope = 'playback') {
-    if (!video.seeking && video.readyState >= video.HAVE_FUTURE_DATA) return Promise.resolve();
-    const pendingCancels = pendingVideoReadyCancels[scope];
-    if (!pendingCancels) return Promise.reject(new Error(`未知的媒體等待範圍：${scope}`));
-
-    return new Promise((resolve, reject) => {
-        let timer;
-        const cleanup = () => {
-            clearTimeout(timer);
-            video.removeEventListener('canplay', checkReady);
-            video.removeEventListener('seeked', checkReady);
-            video.removeEventListener('error', onError);
-            pendingCancels.delete(cancel);
-        };
-        const checkReady = () => {
-            if (video.seeking || video.readyState < video.HAVE_FUTURE_DATA) return;
-            cleanup();
-            resolve();
-        };
-        const onError = () => {
-            cleanup();
-            reject(video.error || new Error('影片無法播放'));
-        };
-        const cancel = () => {
-            cleanup();
-            const error = new Error('預覽載入已取消');
-            error.code = 'MEDIA_CANCELLED';
-            reject(error);
-        };
-        video.addEventListener('canplay', checkReady);
-        video.addEventListener('seeked', checkReady);
-        video.addEventListener('error', onError, { once: true });
-        pendingCancels.add(cancel);
-        timer = setTimeout(() => {
-            cleanup();
-            const error = new Error('影片載入逾時');
-            error.code = 'MEDIA_TIMEOUT';
-            reject(error);
-        }, 10000);
-    });
+    return previewController.waitForReady(video, scope);
 }
 
 function cancelPendingVideoReadyWaits(scope = 'playback') {
-    const pendingCancels = pendingVideoReadyCancels[scope];
-    if (!pendingCancels) return;
-    for (const cancel of Array.from(pendingCancels)) cancel();
+    previewController.cancelReadyWaits(scope);
 }
 
 // play() resolves when the media element enters the playing state, which can
@@ -770,8 +723,7 @@ function takePreparedSamplePair() {
 }
 
 function pausePreviewPlayback() {
-    previewPlayRequestId++;
-    previewPlayPending = false;
+    previewController.invalidatePlayRequest();
     cancelPendingVideoReadyWaits('playback');
     cancelPendingVideoReadyWaits('resync');
     cancelPendingFrameWait?.();
@@ -787,20 +739,19 @@ function releasePreviewMediaSources() {
 
 async function playPreviewInSync() {
     const videos = previewResultAvailable ? [previewVideoOriginal, previewVideoResult] : [previewVideoOriginal];
-    const requestId = ++previewPlayRequestId;
-    previewPlayPending = true;
+    const requestId = previewController.beginPlayRequest();
     updatePreviewPlayPauseIcon();
 
     try {
         await Promise.all(videos.map((video) => waitForPreviewVideoReady(video, 'playback')));
-        if (requestId !== previewPlayRequestId) return;
+        if (!previewController.isCurrentPlayRequest(requestId)) return;
 
         // Start the result first and wait for its first frame to reach the
         // compositor. play() alone can resolve one or more frames earlier.
         if (previewResultAvailable) {
             await previewVideoResult.play();
             await waitForPresentedVideoFrame(previewVideoResult);
-            if (requestId !== previewPlayRequestId) {
+            if (!previewController.isCurrentPlayRequest(requestId)) {
                 previewVideoResult.pause();
                 return;
             }
@@ -810,21 +761,21 @@ async function playPreviewInSync() {
         cancelPendingVideoReadyWaits();
         // A newer pause/play request or a source reload commonly rejects the
         // old play promise. The next request owns the visible state.
-        if (requestId === previewPlayRequestId) {
+        if (previewController.isCurrentPlayRequest(requestId)) {
             previewVideoOriginal.pause();
             previewVideoResult.pause();
             if (err.code === 'MEDIA_TIMEOUT') log('預覽載入逾時，請確認影片格式是否受支援');
         }
     } finally {
-        if (requestId === previewPlayRequestId) {
-            previewPlayPending = false;
+        if (previewController.isCurrentPlayRequest(requestId)) {
+            previewController.finishPlayRequest(requestId);
             updatePreviewPlayPauseIcon();
         }
     }
 }
 
 function togglePreviewPlayPause() {
-    if (previewPlayPending || !previewVideoOriginal.paused) {
+    if (previewController.playPending || !previewVideoOriginal.paused) {
         pausePreviewPlayback();
     } else {
         playPreviewInSync();
@@ -855,7 +806,7 @@ async function resyncPreviewPair(originalTime, resultTime) {
     if (previewResyncInProgress || sampleLoopInProgress) return;
     previewResyncInProgress = true;
     const pair = activePreviewPair();
-    const wasPlaying = previewPlayPending || !pair.original.paused;
+    const wasPlaying = previewController.playPending || !pair.original.paused;
     pair.original.pause();
     pair.result.pause();
     setVideoTime(pair.original, originalTime);
@@ -887,7 +838,7 @@ function handlePreviewSeekInput() {
 async function loopSamplePreview() {
     if (sampleLoopInProgress || previewMode !== 'sample' || !currentSample) return;
     sampleLoopInProgress = true;
-    const wasPlaying = previewPlayPending || !previewVideoOriginal.paused;
+    const wasPlaying = previewController.playPending || !previewVideoOriginal.paused;
     // Pause *before* seeking, not while still playing: the original's own
     // seek can be slow (its GOP is whatever the source file already has),
     // and seeking a still-playing video races with the drift-correction rAF
