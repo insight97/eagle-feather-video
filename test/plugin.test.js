@@ -266,6 +266,25 @@ test('media-ready waits can be cancelled and cleanly reject', async () => {
     await assert.rejects(pending, (error) => error.code === 'MEDIA_CANCELLED');
 });
 
+test('media-ready cancellation scopes do not cancel background preparation', async () => {
+    const { cancelPendingVideoReadyWaits, waitForPreviewVideoReady } = loadPluginLogic();
+    class FakeVideo extends EventTarget {
+        HAVE_FUTURE_DATA = 3;
+        readyState = 0;
+        seeking = false;
+    }
+    const playbackVideo = new FakeVideo();
+    const preparationVideo = new FakeVideo();
+    const playback = waitForPreviewVideoReady(playbackVideo, 'playback');
+    const preparation = waitForPreviewVideoReady(preparationVideo, 'preparation');
+    cancelPendingVideoReadyWaits('playback');
+    await assert.rejects(playback, (error) => error.code === 'MEDIA_CANCELLED');
+
+    preparationVideo.readyState = preparationVideo.HAVE_FUTURE_DATA;
+    preparationVideo.dispatchEvent(new Event('canplay'));
+    await preparation;
+});
+
 test('shutdown waiting is bounded when analysis does not settle', async () => {
     const { waitAtMost } = loadPluginLogic();
     const startedAt = Date.now();
