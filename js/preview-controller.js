@@ -14,6 +14,7 @@ class PreviewController {
         this.playPending = false;
         this.samplePreparationGeneration = 0;
         this.preparedSamplePair = null;
+        this.sampleLoopInProgress = false;
     }
 
     setPairs(pairs, activeIndex = 0) {
@@ -234,6 +235,55 @@ class PreviewController {
         if (!ready || Math.abs(pair.original.currentTime - sample.start) > 0.1 || pair.result.currentTime > 0.1) return null;
         this.preparedSamplePair = null;
         return pair;
+    }
+
+    async loopSample({ mode, sample, activeOriginal, pause, activatePair, seek, play, prepareNext }) {
+        if (this.sampleLoopInProgress || mode !== 'sample' || !sample) return;
+        this.sampleLoopInProgress = true;
+        const wasPlaying = this.playPending || !activeOriginal.paused;
+        pause();
+        const nextPair = this.takePreparedSamplePair(sample, activeOriginal);
+        if (nextPair) activatePair(nextPair);
+        seek(sample.start);
+        try {
+            if (wasPlaying) await play();
+            if (this.shouldUseSampleBuffer(sample)) prepareNext();
+        } finally {
+            this.sampleLoopInProgress = false;
+        }
+    }
+
+    async playInSync({ resultAvailable, waitForPresentedFrame, onTimeout, onStateChange }) {
+        const pair = this.activePair();
+        if (!pair?.original) return;
+        const videos = resultAvailable && pair.result ? [pair.original, pair.result] : [pair.original];
+        const requestId = this.beginPlayRequest();
+        onStateChange?.();
+        try {
+            await Promise.all(videos.map((video) => this.waitForReady(video, 'playback')));
+            if (!this.isCurrentPlayRequest(requestId)) return;
+            if (resultAvailable && pair.result) {
+                await pair.result.play();
+                await waitForPresentedFrame(pair.result);
+                if (!this.isCurrentPlayRequest(requestId)) {
+                    pair.result.pause();
+                    return;
+                }
+            }
+            await pair.original.play();
+        } catch (error) {
+            this.cancelReadyWaits('playback');
+            if (this.isCurrentPlayRequest(requestId)) {
+                pair.original.pause();
+                pair.result?.pause();
+                if (error.code === 'MEDIA_TIMEOUT') onTimeout?.();
+            }
+        } finally {
+            if (this.isCurrentPlayRequest(requestId)) {
+                this.finishPlayRequest(requestId);
+                onStateChange?.();
+            }
+        }
     }
 }
 

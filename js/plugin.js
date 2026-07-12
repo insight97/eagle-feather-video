@@ -25,7 +25,6 @@ let previewVideoResult = null;
 let previewSeeking = false; // true while the user is dragging the shared seek bar, so timeupdate doesn't fight the drag
 let previewMode = 'normal'; // 'normal' | 'sample' -- see enterSamplePreview()/exitSamplePreview()
 let currentSample = null; // sample path/timeline/audio plus source format used by the loop strategy
-let sampleLoopInProgress = false;
 let previewResyncInProgress = false;
 const previewPresentedMediaTimes = new WeakMap();
 let cancelPendingFrameWait = null;
@@ -709,40 +708,12 @@ function releasePreviewMediaSources() {
 }
 
 async function playPreviewInSync() {
-    const videos = previewResultAvailable ? [previewVideoOriginal, previewVideoResult] : [previewVideoOriginal];
-    const requestId = previewController.beginPlayRequest();
-    updatePreviewPlayPauseIcon();
-
-    try {
-        await Promise.all(videos.map((video) => waitForPreviewVideoReady(video, 'playback')));
-        if (!previewController.isCurrentPlayRequest(requestId)) return;
-
-        // Start the result first and wait for its first frame to reach the
-        // compositor. play() alone can resolve one or more frames earlier.
-        if (previewResultAvailable) {
-            await previewVideoResult.play();
-            await waitForPresentedVideoFrame(previewVideoResult);
-            if (!previewController.isCurrentPlayRequest(requestId)) {
-                previewVideoResult.pause();
-                return;
-            }
-        }
-        await previewVideoOriginal.play();
-    } catch (err) {
-        cancelPendingVideoReadyWaits();
-        // A newer pause/play request or a source reload commonly rejects the
-        // old play promise. The next request owns the visible state.
-        if (previewController.isCurrentPlayRequest(requestId)) {
-            previewVideoOriginal.pause();
-            previewVideoResult.pause();
-            if (err.code === 'MEDIA_TIMEOUT') log('預覽載入逾時，請確認影片格式是否受支援');
-        }
-    } finally {
-        if (previewController.isCurrentPlayRequest(requestId)) {
-            previewController.finishPlayRequest(requestId);
-            updatePreviewPlayPauseIcon();
-        }
-    }
+    return previewController.playInSync({
+        resultAvailable: previewResultAvailable,
+        waitForPresentedFrame: waitForPresentedVideoFrame,
+        onTimeout: () => log('預覽載入逾時，請確認影片格式是否受支援'),
+        onStateChange: updatePreviewPlayPauseIcon,
+    });
 }
 
 function togglePreviewPlayPause() {
@@ -774,7 +745,7 @@ function previewDriftPlaybackRate(drift) {
 }
 
 async function resyncPreviewPair(originalTime, resultTime) {
-    if (previewResyncInProgress || sampleLoopInProgress) return;
+    if (previewResyncInProgress || previewController.sampleLoopInProgress) return;
     previewResyncInProgress = true;
     const pair = activePreviewPair();
     const wasPlaying = previewController.playPending || !pair.original.paused;
@@ -807,31 +778,20 @@ function handlePreviewSeekInput() {
 // path, so a result 'ended' event arriving beside the original's boundary
 // check cannot start a second overlapping seek/play cycle.
 async function loopSamplePreview() {
-    if (sampleLoopInProgress || previewMode !== 'sample' || !currentSample) return;
-    sampleLoopInProgress = true;
-    const wasPlaying = previewController.playPending || !previewVideoOriginal.paused;
-    // Pause *before* seeking, not while still playing: the original's own
-    // seek can be slow (its GOP is whatever the source file already has),
-    // and seeking a still-playing video races with the drift-correction rAF
-    // loop above -- it keeps reading previewVideoOriginal.currentTime every
-    // frame and, while that seek is still settling, was yanking the
-    // just-reset previewVideoResult back toward the *old* (near-the-end)
-    // position, hitting its 'ended' event again immediately and re-entering
-    // this function -- an infinite stutter loop, with the original never
-    // visibly landing back at the start because its seek kept getting
-    // raced. Pausing first also stops the rAF loop outright (see the 'pause'
-    // listener below), so nothing reads currentTime again until both videos
-    // are deliberately restarted together via playPreviewInSync().
-    pausePreviewPlayback();
-    const nextPair = takePreparedSamplePair();
-    if (nextPair) activatePreviewPair(nextPair);
-    seekPreviewTo(currentSample.start);
-    try {
-        if (wasPlaying) await playPreviewInSync();
-        if (previewMode === 'sample' && shouldUseSampleLoopBuffer(currentSample)) prepareSampleLoopPair();
-    } finally {
-        sampleLoopInProgress = false;
-    }
+    return previewController.loopSample({
+        mode: previewMode,
+        sample: currentSample,
+        activeOriginal: previewVideoOriginal,
+        // Pause before seeking so the rAF drift loop cannot race the source
+        // seek and repeatedly pull the result back to the old end position.
+        pause: pausePreviewPlayback,
+        activatePair: activatePreviewPair,
+        seek: seekPreviewTo,
+        play: playPreviewInSync,
+        prepareNext: () => {
+            if (previewMode === 'sample' && currentSample) prepareSampleLoopPair();
+        },
+    });
 }
 
 // Drives the seek bar/time text from the original's natural playback (the
