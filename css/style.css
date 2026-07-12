@@ -145,6 +145,10 @@ html, body {
     color: #ef5350;
 }
 
+#video2x-status.unavailable {
+    color: #ef5350;
+}
+
 #hwaccel-field {
     flex-direction: row;
     flex-wrap: wrap;

@@ -11,6 +11,12 @@ const { CompressionScheduler } = require('../js/compression-scheduler');
 const { PreviewController } = require('../js/preview-controller');
 const { durationFromPacketCountData, parseMediaDuration } = require('../js/ffmpeg-client');
 const {
+    buildVideo2XArgs,
+    defaultVideo2XPath,
+    hasCompletedVideo2XOutput,
+    parseVideo2XProgress,
+} = require('../js/video2x-client');
+const {
     applyTagRules,
     calculateSizeChange,
     formatBytes,
@@ -104,6 +110,8 @@ function loadPluginLogic({ tempFileUtils } = {}) {
         CompressionScheduler,
         PreviewController,
         FFmpegClient: class {},
+        Video2XClient: class {},
+        FEATURES: { video2xUpscale: false },
         ItemStateStore: class {},
         require,
         clearTimeout,
@@ -214,6 +222,58 @@ test('byte formatting uses stable binary units', () => {
     assert.equal(formatBytes(1536), '1.5 KB');
     assert.equal(formatBytes(1024 ** 2), '1.0 MB');
     assert.equal(formatBytes(Number.NaN), '');
+});
+
+test('Video2X path discovery is isolated to the standard Windows install', () => {
+    const fakePath = { join: (...parts) => parts.join('/') };
+    assert.equal(defaultVideo2XPath({
+        platform: 'win32', env: { LOCALAPPDATA: 'C:/Users/Test/AppData/Local' }, path: fakePath,
+    }), 'C:/Users/Test/AppData/Local/Programs/video2x/video2x.exe');
+    assert.equal(defaultVideo2XPath({ platform: 'linux', env: {}, path: fakePath }), null);
+});
+
+test('Video2X args select AnimeVideo-v3 without changing the FFmpeg builder', () => {
+    const args = buildVideo2XArgs({
+        upscaleFactor: 2,
+        format: 'mp4-h265',
+        video2xDevice: 0,
+        crf: 21,
+        preset: 'slow',
+    }, { inputPath: 'in.mp4', outputPath: 'out.mp4' });
+    assert.deepEqual(args, [
+        '-i', 'in.mp4', '-o', 'out.mp4',
+        '-p', 'realesrgan', '-s', '2',
+        '--realesrgan-model', 'realesr-animevideov3',
+        '-d', '0', '-c', 'libx265',
+        '-e', 'crf=21', '-e', 'preset=slow',
+        '--log-level', 'info',
+    ]);
+});
+
+test('Video2X progress parser accepts terminal progress output', () => {
+    assert.equal(parseVideo2XProgress('Processing 17.5% 12/68'), 17.5);
+    assert.equal(parseVideo2XProgress('\r\u001b[Kframe=12/240 (5.00%); fps=2.40'), 5);
+    assert.equal(parseVideo2XProgress('frame=12/240 (5.'), null);
+    assert.equal(parseVideo2XProgress('frame=12/240 (5.00%); fps=2.40'), 5);
+    assert.equal(parseVideo2XProgress('no percentage here'), null);
+    assert.equal(parseVideo2XProgress(' 101%'), 100);
+});
+
+test('Video2X accepts a native teardown error only after a completed non-empty output', () => {
+    const successLog = [
+        'Total frames processed: 71',
+        'Total time taken: 00:00:02',
+        'Output written to: C:\\Temp\\out.mp4',
+    ].join('\n');
+    assert.equal(hasCompletedVideo2XOutput(successLog, 'out.mp4', {
+        statSync: () => ({ size: 1234 }),
+    }), true);
+    assert.equal(hasCompletedVideo2XOutput(successLog, 'out.mp4', {
+        statSync: () => ({ size: 0 }),
+    }), false);
+    assert.equal(hasCompletedVideo2XOutput('Video processing failed', 'out.mp4', {
+        statSync: () => ({ size: 1234 }),
+    }), false);
 });
 
 test('media duration falls back across ffprobe container and stream fields', () => {

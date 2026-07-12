@@ -120,6 +120,25 @@
             <div class="resizer" data-resizer="right"></div>
 
             <section id="right-panel" class="panel">
+                <div class="field" id="video2x-feature" hidden>
+                    <label for="processing-mode-select">處理方式</label>
+                    <select id="processing-mode-select">
+                        <option value="compress">一般壓縮（FFmpeg）</option>
+                        <option value="video2x">AI 動畫放大（Video2X AnimeVideo-v3）</option>
+                    </select>
+                    <p class="hint" id="video2x-status" aria-live="polite"></p>
+                </div>
+
+                <div class="field" id="upscale-factor-field" hidden>
+                    <label for="upscale-factor-select">AI 放大倍率</label>
+                    <select id="upscale-factor-select">
+                        <option value="2">2×</option>
+                        <option value="3">3×</option>
+                        <option value="4">4×</option>
+                    </select>
+                    <p class="hint">使用 realesr-animevideov3；AI 模式固定保留原音訊，且一次只處理一支影片。</p>
+                </div>
+
                 <div class="field">
                     <label for="format-select">輸出格式</label>
                     <select id="format-select">
@@ -252,8 +271,10 @@
         </main>
     </div>
 
+    <script src="js/feature-flags.js"></script>
     <script src="js/temp-file-utils.js"></script>
     <script src="js/ffmpeg-client.js"></script>
+    <script src="js/video2x-client.js"></script>
     <script src="js/compression-utils.js"></script>
     <script src="js/eagle-save-service.js"></script>
     <script src="js/item-state-store.js"></script>

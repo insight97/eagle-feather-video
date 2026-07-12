@@ -5,11 +5,13 @@ const STORAGE_KEY_PREVIEW_LAYOUT = 'video-compressor:previewLayout';
 const TEMP_ORPHAN_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 const ffmpegClient = new FFmpegClient();
+const video2xClient = FEATURES.video2xUpscale ? new Video2XClient() : null;
 const eagleSaveService = new EagleSaveService(eagle);
 const itemStateStore = new ItemStateStore();
 const activeTempCleanupPromises = new Set();
 
 let ffmpegReady = false;
+let video2xReady = false;
 let selectedItems = [];
 let currentEstimateAbortController = null;
 let activeEstimatePromise = null;
@@ -314,6 +316,17 @@ async function checkFfmpeg() {
     updateStartButtonState();
 }
 
+async function checkVideo2X() {
+    if (!FEATURES.video2xUpscale || !video2xClient) return;
+    video2xReady = await video2xClient.isAvailable();
+    const status = document.getElementById('video2x-status');
+    status.textContent = video2xReady
+        ? '✓ Video2X CLI 已就緒'
+        : '✕ 找不到 %LOCALAPPDATA%\\Programs\\video2x\\video2x.exe';
+    status.classList.toggle('unavailable', !video2xReady);
+    updateStartButtonState();
+}
+
 // Runs the real (throwaway) NVENC test encode and reflects the result on the
 // checkbox -- disables + force-unchecks it when hardware encoding isn't
 // actually usable this session, rather than letting the user hit a
@@ -340,7 +353,10 @@ async function detectAndApplyNvenc() {
 // Shared readiness gate for both compression scopes. Item-specific pending
 // and saving state is handled separately by canCompressItem().
 function canStart() {
-    return ffmpegReady && !currentEstimateAbortController && !compressionScheduler.cancelling;
+    const video2xMode = FEATURES.video2xUpscale
+        && document.getElementById('processing-mode-select')?.value === 'video2x';
+    return ffmpegReady && (!video2xMode || video2xReady)
+        && !currentEstimateAbortController && !compressionScheduler.cancelling;
 }
 
 function canCompressItem(item) {
@@ -1033,7 +1049,7 @@ function renderActivePreview(resumeTime = null, preserveZoom = false) {
         .forEach((button) => { button.hidden = !pending; });
     actions.querySelector('[data-action="retry-tags"]').hidden = !failedTagUpdate;
     setPreviewActionsDisabled(activeSavePromises.has(item.id));
-    document.getElementById('preview-tag-result').textContent = '壓縮後'; // undo enterSamplePreview()'s relabel, if any
+    document.getElementById('preview-tag-result').textContent = result?.resultLabel || '壓縮後'; // undo enterSamplePreview()'s relabel, if any
 
     title.textContent = previewTitleText(item);
     previewController.durationSec = 0;
@@ -1288,7 +1304,7 @@ function setupKeyboardShortcuts() {
 
 // ---- save / discard ----
 
-function showPreview(item, outputPath, { srcMeta, outMeta, tagRules }) {
+function showPreview(item, outputPath, { srcMeta, outMeta, tagRules, resultLabel }) {
     // Re-running compression on an item that already has an unsaved or
     // already-saved result would otherwise leak the previous temp file when
     // this overwrites it.
@@ -1298,7 +1314,7 @@ function showPreview(item, outputPath, { srcMeta, outMeta, tagRules }) {
     if (previousSaved) {
         void deleteTempFile(previousSaved.path);
     }
-    itemStateStore.setPending(item.id, { item, path: outputPath, srcMeta, outMeta, tagRules });
+    itemStateStore.setPending(item.id, { item, path: outputPath, srcMeta, outMeta, tagRules, resultLabel });
 
     getItemRow(item.id)?.classList.add('ready');
 
@@ -1459,6 +1475,8 @@ function handleDiscardClick(itemId) {
 // read and restore below (the sizeMode radio group is the one exception,
 // handled separately since it has no single element to read a .value from).
 const SETTINGS_FIELDS = [
+    ['processingMode', 'processing-mode-select'],
+    ['upscaleFactor', 'upscale-factor-select'],
     ['format', 'format-select'],
     ['crf', 'crf-range'],
     ['resolution', 'resolution-select'],
@@ -1472,7 +1490,7 @@ const SETTINGS_FIELDS = [
     ['removeTags', 'remove-tags-input'],
     ['addTags', 'add-tags-input'],
 ];
-const NUMERIC_SETTINGS_FIELDS = new Set(['crf', 'targetSizeMB', 'customHeight', 'audioBitrateKbps', 'concurrency']);
+const NUMERIC_SETTINGS_FIELDS = new Set(['upscaleFactor', 'crf', 'targetSizeMB', 'customHeight', 'audioBitrateKbps', 'concurrency']);
 
 function readSettingsSnapshot() {
     const settings = {};
@@ -1481,6 +1499,7 @@ function readSettingsSnapshot() {
         settings[key] = NUMERIC_SETTINGS_FIELDS.has(key) ? (parseFloat(raw) || null) : raw;
     }
     settings.audioBitrateKbps = settings.audioBitrateKbps || 128;
+    if (!FEATURES.video2xUpscale) settings.processingMode = 'compress';
     settings.concurrency = clamp(Math.round(settings.concurrency || 1), 1, 8);
     settings.sizeMode = document.querySelector('input[name="size-mode"]:checked').value;
     settings.hwAccel = document.getElementById('hwaccel-checkbox').checked ? 'nvenc' : 'none';
@@ -1515,19 +1534,30 @@ function restoreSettings() {
 }
 
 function updateConditionalFieldVisibility() {
+    const video2xMode = FEATURES.video2xUpscale
+        && document.getElementById('processing-mode-select').value === 'video2x';
+    document.getElementById('upscale-factor-field').hidden = !video2xMode;
     const sizeMode = document.querySelector('input[name="size-mode"]:checked').value;
-    document.getElementById('target-size-field').hidden = sizeMode !== 'target-size';
+    document.getElementById('target-size-field').hidden = video2xMode || sizeMode !== 'target-size';
 
     const resolution = document.getElementById('resolution-select').value;
     document.getElementById('custom-resolution-field').hidden = resolution !== 'custom';
 
     const audioMode = document.getElementById('audio-select').value;
-    document.getElementById('audio-bitrate-field').hidden = audioMode !== 'bitrate';
+    document.getElementById('audio-bitrate-field').hidden = video2xMode || audioMode !== 'bitrate';
 
     // NVENC doesn't encode VP9 -- hide the option rather than let it silently
     // no-op (buildArgs() already ignores it defensively for this format too).
     const format = document.getElementById('format-select').value;
-    document.getElementById('hwaccel-field').hidden = format === 'webm-vp9';
+    document.getElementById('hwaccel-field').hidden = video2xMode || format === 'webm-vp9';
+
+    document.getElementById('resolution-select').disabled = video2xMode;
+    document.querySelectorAll('input[name="size-mode"]').forEach((el) => { el.disabled = video2xMode; });
+    document.getElementById('audio-select').disabled = video2xMode;
+    document.getElementById('concurrency-input').disabled = video2xMode;
+    document.getElementById('start-button').textContent = video2xMode ? 'AI 放大全部' : '壓縮全部';
+    document.getElementById('start-selected-button').textContent = video2xMode ? 'AI 放大選取影片' : '壓縮選取影片';
+    document.getElementById('estimate-size-button').hidden = video2xMode;
 }
 
 function updateCrfValueLabel() {
@@ -1555,6 +1585,12 @@ function setBatchRunningUI(running) {
 // check before touching ffmpeg, just report the failure differently (log
 // panel vs. the estimate result line).
 function validateSettingsOrGetError(settings) {
+    if (settings.processingMode === 'video2x') {
+        if (!FEATURES.video2xUpscale) return 'Video2X 功能目前未啟用';
+        if (!video2xReady) return '找不到 Video2X CLI，請先安裝後重新開啟外掛';
+        if (![2, 3, 4].includes(settings.upscaleFactor)) return 'AI 放大倍率必須是 2×、3× 或 4×';
+        return null;
+    }
     if (settings.sizeMode === 'target-size' && !(settings.targetSizeMB > 0)) return '請填寫大於 0 的目標檔案大小';
     if (settings.resolution === 'custom'
         && (!Number.isInteger(settings.customHeight) || settings.customHeight < 2 || settings.customHeight % 2 !== 0)) {
@@ -1582,13 +1618,16 @@ function startBatch(items, scopeLabel) {
 
     const wasRunning = compressionScheduler.active;
     const jobs = itemsToCompress.map((item) => ({ item, settings: { ...settings } }));
+    const concurrency = settings.processingMode === 'video2x' ? 1 : settings.concurrency;
 
     log(wasRunning
         ? `已加入壓縮佇列：${itemsToCompress.length} 支影片（等待 ${compressionScheduler.pendingCount + jobs.length} 支）`
-        : settings.concurrency > 1
-            ? `開始壓縮${scopeLabel}：${itemsToCompress.length} 支影片（同時處理 ${settings.concurrency} 支）`
-            : `開始壓縮${scopeLabel}：${itemsToCompress.length} 支影片`);
-    compressionScheduler.enqueue(jobs, { concurrency: settings.concurrency });
+        : settings.processingMode === 'video2x'
+            ? `開始 AI 放大${scopeLabel}：${itemsToCompress.length} 支影片`
+            : concurrency > 1
+                ? `開始壓縮${scopeLabel}：${itemsToCompress.length} 支影片（同時處理 ${concurrency} 支）`
+                : `開始壓縮${scopeLabel}：${itemsToCompress.length} 支影片`);
+    compressionScheduler.enqueue(jobs, { concurrency });
 }
 
 // Estimates output size for whichever item is currently active in the
@@ -1685,14 +1724,15 @@ async function compressOneItem(item, settings, signal) {
     }
 
     try {
-        log(`開始壓縮: ${item.name}`);
+        const video2xMode = settings.processingMode === 'video2x';
+        log(`${video2xMode ? '開始 AI 放大' : '開始壓縮'}: ${item.name}`);
         setItemStatus(item.id, '分析中...');
         const srcMeta = await probeOriginal(item);
 
         outPath = path.join(os.tmpdir(), `eagle-compress-${Date.now()}-${item.id}.${FORMAT_PROFILES[settings.format].container}`);
 
-        setItemStatus(item.id, '壓縮中 0%');
-        await ffmpegClient.compress({
+        setItemStatus(item.id, video2xMode ? 'AI 放大中...' : '壓縮中 0%');
+        const processOptions = {
             inputPath: item.filePath,
             outputPath: outPath,
             settings,
@@ -1700,8 +1740,10 @@ async function compressOneItem(item, settings, signal) {
             sourceAudioCodec: srcMeta.audioCodec,
             sourceAudioBitrateKbps: srcMeta.audioBitrateKbps,
             signal,
-            onProgress: ({ percent }) => setItemStatus(item.id, `壓縮中 ${percent.toFixed(0)}%`),
-        });
+            onProgress: ({ percent }) => setItemStatus(item.id, `${video2xMode ? 'AI 放大中' : '壓縮中'} ${percent.toFixed(0)}%`),
+        };
+        if (video2xMode) await video2xClient.upscale(processOptions);
+        else await ffmpegClient.compress(processOptions);
 
         const outMeta = await ffmpegClient.probe(outPath);
         if (signal.aborted) {
@@ -1713,9 +1755,10 @@ async function compressOneItem(item, settings, signal) {
             srcMeta: { ...srcMeta, sizeBytes: item.size },
             outMeta,
             tagRules: settings.tagRules,
+            resultLabel: video2xMode ? 'AI 放大後' : '壓縮後',
         });
         outputRetainedForPreview = true;
-        log(`壓縮完成，等待確認存檔: ${item.name}`);
+        log(`${video2xMode ? 'AI 放大' : '壓縮'}完成，等待確認存檔: ${item.name}`);
     } catch (err) {
         if (err.cancelled) {
             setItemStatus(item.id, '已取消，可調整參數後重新壓縮', 'error');
@@ -1836,6 +1879,10 @@ function setupCompressionEvents() {
         activeEstimatePromise = estimateActiveItemSize().finally(() => { activeEstimatePromise = null; });
     });
     document.getElementById('crf-range').addEventListener('input', updateCrfValueLabel);
+    document.getElementById('processing-mode-select').addEventListener('change', () => {
+        updateConditionalFieldVisibility();
+        updateStartButtonState();
+    });
     document.querySelectorAll('input[name="size-mode"]').forEach((el) => el.addEventListener('change', updateConditionalFieldVisibility));
     ['resolution-select', 'audio-select', 'format-select'].forEach((id) => {
         document.getElementById(id).addEventListener('change', updateConditionalFieldVisibility);
@@ -1890,6 +1937,7 @@ eagle.onPluginCreate(async (plugin) => {
     ]);
     activatePreviewPair(previewController.pairs[0]);
     allPreviewVideos().forEach(trackPresentedVideoFrames);
+    document.getElementById('video2x-feature').hidden = !FEATURES.video2xUpscale;
     restorePanelWidths();
     restoreSettings();
     updateCrfValueLabel();
@@ -2022,7 +2070,7 @@ eagle.onPluginCreate(async (plugin) => {
 
     // Independent: one reads the current Eagle selection, the other checks
     // the FFmpeg dependency plugin -- no reason to pay their latency serially.
-    await Promise.all([loadSelectedItems(), checkFfmpeg()]);
+    await Promise.all([loadSelectedItems(), checkFfmpeg(), checkVideo2X()]);
     // NVENC detection needs a working ffmpeg binary to test against.
     if (ffmpegReady) await detectAndApplyNvenc();
     // Orphan cleanup is maintenance work; never make initial selection or

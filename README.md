@@ -12,6 +12,16 @@ Eagle 外掛，用 FFmpeg 批次壓縮目前在 Eagle 中選取的影片。壓�
 - 原片／壓縮結果同步預覽、縮放、平移與六秒試壓
 - 新增或移除 Eagle 標籤
 
+## 實驗性 Video2X AI 放大
+
+`js/feature-flags.js` 的 `video2xUpscale` 控制整個實驗功能。設為 `false`
+後，入口會隱藏、Video2X 不會被偵測或執行，原有 FFmpeg 壓縮流程維持不變。
+
+目前支援 Windows 標準 CLI 安裝位置
+`%LOCALAPPDATA%\Programs\video2x\video2x.exe`，使用
+`realesr-animevideov3` 的 2×、3× 或 4× 模型。AI 任務固定一次處理一支影片，
+輸出後沿用既有的同步比較與 Eagle 新增／覆蓋／捨棄流程。
+
 ## 安裝與使用
 
 此外掛需要 Eagle，以及 Eagle 可用的 FFmpeg dependency plugin。
