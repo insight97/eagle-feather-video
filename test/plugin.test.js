@@ -68,6 +68,32 @@ test('compression scheduler cancels selected queued and running jobs', async () 
     assert.equal(scheduler.active, false);
 });
 
+test('preview controller starts one sync loop and cancels its pending frame', () => {
+    const controller = new PreviewController();
+    const callbacks = new Map();
+    const cancelled = [];
+    let nextId = 1;
+    let ticks = 0;
+    const requestFrame = (callback) => {
+        const id = nextId++;
+        callbacks.set(id, callback);
+        return id;
+    };
+    controller.startSyncLoop({
+        requestFrame,
+        cancelFrame: (id) => cancelled.push(id),
+        onTick: () => { ticks++; },
+    });
+    controller.startSyncLoop({ requestFrame, cancelFrame() {}, onTick() {} });
+    assert.equal(callbacks.size, 1);
+    callbacks.get(1)();
+    assert.equal(ticks, 1);
+    assert.equal(controller.syncFrameId, 2);
+    controller.stopSyncLoop();
+    assert.deepEqual(cancelled, [2]);
+    assert.equal(controller.syncFrameId, null);
+});
+
 function loadPluginLogic() {
     const context = {
         AbortController,

@@ -15,6 +15,9 @@ class PreviewController {
         this.samplePreparationGeneration = 0;
         this.preparedSamplePair = null;
         this.sampleLoopInProgress = false;
+        this.resyncInProgress = false;
+        this.syncFrameId = null;
+        this.cancelSyncFrame = null;
     }
 
     setPairs(pairs, activeIndex = 0) {
@@ -284,6 +287,44 @@ class PreviewController {
                 onStateChange?.();
             }
         }
+    }
+
+    async resync({ originalTime, resultTime, activeOriginal, play }) {
+        if (this.resyncInProgress || this.sampleLoopInProgress) return;
+        const pair = this.activePair();
+        if (!pair?.original || !pair.result) return;
+        this.resyncInProgress = true;
+        const wasPlaying = this.playPending || !pair.original.paused;
+        pair.original.pause();
+        pair.result.pause();
+        this._setTime(pair.original, originalTime, 0.001);
+        this._setTime(pair.result, resultTime, 0.001);
+        try {
+            await Promise.all([pair.original, pair.result].map((video) => this.waitForReady(video, 'resync')));
+            if (wasPlaying && pair.original === activeOriginal) await play();
+        } catch (_) {
+            // A newer seek, pause, or source change owns the visible state.
+        } finally {
+            this.resyncInProgress = false;
+        }
+    }
+
+    startSyncLoop({ requestFrame, cancelFrame, onTick }) {
+        if (this.syncFrameId !== null) return;
+        this.cancelSyncFrame = cancelFrame;
+        const tick = () => {
+            if (this.syncFrameId === null) return;
+            onTick();
+            if (this.syncFrameId === null) return;
+            this.syncFrameId = requestFrame(tick);
+        };
+        this.syncFrameId = requestFrame(tick);
+    }
+
+    stopSyncLoop() {
+        if (this.syncFrameId !== null) this.cancelSyncFrame?.(this.syncFrameId);
+        this.syncFrameId = null;
+        this.cancelSyncFrame = null;
     }
 }
 

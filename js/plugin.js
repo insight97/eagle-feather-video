@@ -25,7 +25,6 @@ let previewVideoResult = null;
 let previewSeeking = false; // true while the user is dragging the shared seek bar, so timeupdate doesn't fight the drag
 let previewMode = 'normal'; // 'normal' | 'sample' -- see enterSamplePreview()/exitSamplePreview()
 let currentSample = null; // sample path/timeline/audio plus source format used by the loop strategy
-let previewResyncInProgress = false;
 const previewPresentedMediaTimes = new WeakMap();
 let cancelPendingFrameWait = null;
 let previewFramePriming = false;
@@ -745,22 +744,12 @@ function previewDriftPlaybackRate(drift) {
 }
 
 async function resyncPreviewPair(originalTime, resultTime) {
-    if (previewResyncInProgress || previewController.sampleLoopInProgress) return;
-    previewResyncInProgress = true;
-    const pair = activePreviewPair();
-    const wasPlaying = previewController.playPending || !pair.original.paused;
-    pair.original.pause();
-    pair.result.pause();
-    setVideoTime(pair.original, originalTime);
-    setVideoTime(pair.result, resultTime);
-    try {
-        await Promise.all([pair.original, pair.result].map((video) => waitForPreviewVideoReady(video, 'resync')));
-        if (wasPlaying && pair.original === previewVideoOriginal) await playPreviewInSync();
-    } catch (_) {
-        // A newer seek, pause, or source change owns the visible state.
-    } finally {
-        previewResyncInProgress = false;
-    }
+    return previewController.resync({
+        originalTime,
+        resultTime,
+        activeOriginal: previewVideoOriginal,
+        play: playPreviewInSync,
+    });
 }
 
 function handlePreviewSeekInput() {
@@ -836,25 +825,16 @@ function handlePreviewTimeUpdate() {
 // animation frame instead, so drift gets caught within a frame or two. The
 // 'timeupdate' listener stays wired too, since it's the only thing that
 // still fires (and needs to, for the seek bar/time text) while paused.
-let previewSyncFrameId = null;
-
-function previewSyncTick() {
-    if (previewSyncFrameId === null) return;
-    handlePreviewTimeUpdate();
-    // handlePreviewTimeUpdate() can pause for a sample loop. Do not revive
-    // the animation loop after stopPreviewSyncLoop() cleared its id.
-    if (previewSyncFrameId === null) return;
-    previewSyncFrameId = requestAnimationFrame(previewSyncTick);
-}
-
 function startPreviewSyncLoop() {
-    if (previewSyncFrameId !== null) return;
-    previewSyncFrameId = requestAnimationFrame(previewSyncTick);
+    previewController.startSyncLoop({
+        requestFrame: requestAnimationFrame,
+        cancelFrame: cancelAnimationFrame,
+        onTick: handlePreviewTimeUpdate,
+    });
 }
 
 function stopPreviewSyncLoop() {
-    if (previewSyncFrameId !== null) cancelAnimationFrame(previewSyncFrameId);
-    previewSyncFrameId = null;
+    previewController.stopSyncLoop();
 }
 
 function shouldLoopSampleResult(video) {
@@ -1884,7 +1864,7 @@ eagle.onPluginCreate(async (plugin) => {
         // The rAF sync loop owns updates during playback. timeupdate still
         // handles paused scrubbing for whichever original buffer is visible.
         video.addEventListener('timeupdate', () => {
-            if (video === previewVideoOriginal && previewSyncFrameId === null) handlePreviewTimeUpdate();
+            if (video === previewVideoOriginal && previewController.syncFrameId === null) handlePreviewTimeUpdate();
         });
         video.addEventListener('durationchange', () => {
             if (video === previewVideoOriginal && previewMode === 'normal') handlePreviewTimeUpdate();
