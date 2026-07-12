@@ -30,7 +30,9 @@ let activeItemId = null;
 let previewVideoOriginal = null; // cached in onPluginCreate; static element, never recreated
 let previewVideoOriginalPrimary = null;
 let previewVideoOriginalBuffer = null; // pre-seeked sample-loop buffer; alternates with primary
-let previewVideoResult = null; // ditto
+let previewVideoResult = null;
+let previewVideoResultPrimary = null;
+let previewVideoResultBuffer = null; // paired with the original buffer for gapless sample loops
 let previewZoom = { scale: 1, tx: 0, ty: 0 }; // shared by both panes -- one zoom/pan state, not per-video
 let previewSeeking = false; // true while the user is dragging the shared seek bar, so timeupdate doesn't fight the drag
 let previewMode = 'normal'; // 'normal' | 'sample' -- see enterSamplePreview()/exitSamplePreview()
@@ -38,6 +40,10 @@ let currentSample = null; // sample path/timeline/audio plus source format used 
 let previewPlayRequestId = 0; // invalidates async ready/seek waits when playback is paused or reloaded
 let previewPlayPending = false;
 let sampleLoopInProgress = false;
+let sampleLoopGeneration = 0;
+let preparedSamplePair = null;
+let previewResyncInProgress = false;
+const previewPresentedMediaTimes = new WeakMap();
 let cancelPendingFrameWait = null;
 let pendingVideoReadyCancels = new Set();
 let previewFramePriming = false;
@@ -479,7 +485,7 @@ function applyPreviewZoom() {
     const transform = `translate(${previewZoom.tx}px, ${previewZoom.ty}px) scale(${previewZoom.scale})`;
     previewVideoOriginalPrimary.style.transform = transform;
     previewVideoOriginalBuffer.style.transform = transform;
-    previewVideoResult.style.transform = transform;
+    resultPreviewVideos().forEach((video) => { video.style.transform = transform; });
 }
 
 function resetPreviewZoom() {
@@ -552,7 +558,7 @@ function updatePreviewPlayPauseIcon() {
 function updatePreviewAudioSource(resultHasAudio) {
     const useResultAudio = previewResultAvailable && resultHasAudio;
     originalPreviewVideos().forEach((video) => { video.muted = useResultAudio; });
-    previewVideoResult.muted = !useResultAudio;
+    resultPreviewVideos().forEach((video) => { video.muted = !useResultAudio; });
 }
 
 // A readyState check alone is insufficient after assigning currentTime:
@@ -624,14 +630,54 @@ function waitForPresentedVideoFrame(video) {
     });
 }
 
+function trackPresentedVideoFrames(video) {
+    if (typeof video.requestVideoFrameCallback !== 'function') return;
+    const track = (_now, metadata) => {
+        previewPresentedMediaTimes.set(video, metadata.mediaTime);
+        video.requestVideoFrameCallback(track);
+    };
+    video.requestVideoFrameCallback(track);
+}
+
+function presentedVideoTime(video) {
+    if (video.paused || video.seeking) return video.currentTime;
+    return previewPresentedMediaTimes.get(video) ?? video.currentTime;
+}
+
 function originalPreviewVideos() {
     return [previewVideoOriginalPrimary, previewVideoOriginalBuffer].filter(Boolean);
 }
 
-function activateOriginalPreviewVideo(video) {
-    previewVideoOriginal = video;
-    originalPreviewVideos().forEach((candidate) => { candidate.hidden = candidate !== video; });
+function resultPreviewVideos() {
+    return [previewVideoResultPrimary, previewVideoResultBuffer].filter(Boolean);
+}
+
+function activePreviewPair() {
+    const usesPrimary = previewVideoOriginal === previewVideoOriginalPrimary;
+    return {
+        original: previewVideoOriginal,
+        result: usesPrimary ? previewVideoResultPrimary : previewVideoResultBuffer,
+    };
+}
+
+function inactivePreviewPair() {
+    const usesPrimary = previewVideoOriginal === previewVideoOriginalPrimary;
+    return usesPrimary
+        ? { original: previewVideoOriginalBuffer, result: previewVideoResultBuffer }
+        : { original: previewVideoOriginalPrimary, result: previewVideoResultPrimary };
+}
+
+function activatePreviewPair(pair) {
+    previewVideoOriginal = pair.original;
+    previewVideoResult = pair.result;
+    originalPreviewVideos().forEach((video) => { video.hidden = video !== pair.original; });
+    resultPreviewVideos().forEach((video) => { video.hidden = video !== pair.result; });
     applyPreviewZoom();
+}
+
+function activateOriginalPreviewVideo(video) {
+    const result = video === previewVideoOriginalPrimary ? previewVideoResultPrimary : previewVideoResultBuffer;
+    activatePreviewPair({ original: video, result });
 }
 
 function setVideoTime(video, seconds, tolerance = 0.001) {
@@ -686,33 +732,50 @@ function primeSampleOriginal(video) {
     }
 }
 
-function prepareOriginalLoopBuffer() {
-    const buffer = previewVideoOriginal === previewVideoOriginalPrimary
-        ? previewVideoOriginalBuffer
-        : previewVideoOriginalPrimary;
+async function prepareSampleLoopPair() {
+    const generation = sampleLoopGeneration;
+    const sample = currentSample;
+    const pair = inactivePreviewPair();
+    preparedSamplePair = null;
     if (!shouldUseSampleLoopBuffer(currentSample)) {
-        buffer.removeAttribute('src');
-        buffer.load();
-        return;
+        pair.original.removeAttribute('src');
+        pair.original.load();
+        pair.result.removeAttribute('src');
+        pair.result.load();
+        return false;
     }
-    buffer.src = previewVideoOriginal.currentSrc || previewVideoOriginal.src;
-    primeSampleOriginal(buffer);
+    pair.original.src = previewVideoOriginal.currentSrc || previewVideoOriginal.src;
+    pair.result.src = fileUrlFor(sample.path);
+    primeSampleOriginal(pair.original);
+    const seekResultToStart = () => setVideoTime(pair.result, 0, 0.01);
+    if (pair.result.readyState === pair.result.HAVE_NOTHING) {
+        pair.result.addEventListener('loadedmetadata', seekResultToStart, { once: true });
+    } else {
+        seekResultToStart();
+    }
+    try {
+        await Promise.all([pair.original, pair.result].map(waitForPreviewVideoReady));
+        if (generation !== sampleLoopGeneration || sample !== currentSample || pair.original === previewVideoOriginal) return false;
+        preparedSamplePair = pair;
+        return true;
+    } catch (_) {
+        return false;
+    }
 }
 
 function shouldUseSampleLoopBuffer(sample) {
     return !!sample && String(sample.sourceExt || '').toLowerCase() !== 'webm';
 }
 
-function activatePreparedOriginalBuffer() {
-    const previous = previewVideoOriginal;
-    const candidate = previous === previewVideoOriginalPrimary
-        ? previewVideoOriginalBuffer
-        : previewVideoOriginalPrimary;
-    const ready = candidate.readyState >= candidate.HAVE_FUTURE_DATA
-        && !candidate.seeking
-        && Math.abs(candidate.currentTime - currentSample.start) <= 0.1;
-    if (ready) activateOriginalPreviewVideo(candidate);
-    return previous;
+function takePreparedSamplePair() {
+    const pair = preparedSamplePair;
+    if (!pair || pair.original === previewVideoOriginal) return null;
+    const ready = [pair.original, pair.result].every((video) => (
+        video.readyState >= video.HAVE_FUTURE_DATA && !video.seeking
+    ));
+    if (!ready || Math.abs(pair.original.currentTime - currentSample.start) > 0.1 || pair.result.currentTime > 0.1) return null;
+    preparedSamplePair = null;
+    return pair;
 }
 
 function pausePreviewPlayback() {
@@ -721,9 +784,9 @@ function pausePreviewPlayback() {
     cancelPendingVideoReadyWaits();
     cancelPendingFrameWait?.();
     originalPreviewVideos().forEach((video) => video.pause());
-    previewVideoResult.pause();
+    resultPreviewVideos().forEach((video) => video.pause());
     originalPreviewVideos().forEach((video) => { video.playbackRate = 1; });
-    previewVideoResult.playbackRate = 1;
+    resultPreviewVideos().forEach((video) => { video.playbackRate = 1; });
     updatePreviewPlayPauseIcon();
 }
 
@@ -733,8 +796,10 @@ function releasePreviewMediaSources() {
         video.removeAttribute('src');
         video.load();
     });
-    previewVideoResult.removeAttribute('src');
-    previewVideoResult.load();
+    resultPreviewVideos().forEach((video) => {
+        video.removeAttribute('src');
+        video.load();
+    });
 }
 
 async function playPreviewInSync() {
@@ -809,6 +874,30 @@ function seekPreviewTo(seconds) {
     }
 }
 
+function previewDriftPlaybackRate(drift) {
+    if (Math.abs(drift) < 0.03) return 1;
+    return clamp(1 + drift * 0.2, 0.95, 1.05);
+}
+
+async function resyncPreviewPair(originalTime, resultTime) {
+    if (previewResyncInProgress || sampleLoopInProgress) return;
+    previewResyncInProgress = true;
+    const pair = activePreviewPair();
+    const wasPlaying = previewPlayPending || !pair.original.paused;
+    pair.original.pause();
+    pair.result.pause();
+    setVideoTime(pair.original, originalTime);
+    setVideoTime(pair.result, resultTime);
+    try {
+        await Promise.all([pair.original, pair.result].map(waitForPreviewVideoReady));
+        if (wasPlaying && pair.original === previewVideoOriginal) await playPreviewInSync();
+    } catch (_) {
+        // A newer seek, pause, or source change owns the visible state.
+    } finally {
+        previewResyncInProgress = false;
+    }
+}
+
 function handlePreviewSeekInput() {
     const { start, duration } = currentPreviewWindow();
     if (duration <= 0) return;
@@ -840,11 +929,12 @@ async function loopSamplePreview() {
     // listener below), so nothing reads currentTime again until both videos
     // are deliberately restarted together via playPreviewInSync().
     pausePreviewPlayback();
-    const previousOriginal = activatePreparedOriginalBuffer();
+    const nextPair = takePreparedSamplePair();
+    if (nextPair) activatePreviewPair(nextPair);
     seekPreviewTo(currentSample.start);
-    if (previousOriginal !== previewVideoOriginal) primeSampleOriginal(previousOriginal);
     try {
         if (wasPlaying) await playPreviewInSync();
+        if (previewMode === 'sample' && shouldUseSampleLoopBuffer(currentSample)) prepareSampleLoopPair();
     } finally {
         sampleLoopInProgress = false;
     }
@@ -872,17 +962,15 @@ function handlePreviewTimeUpdate() {
     document.getElementById('preview-time').textContent = `${formatDuration(relativeTime)} / ${formatDuration(duration)}`;
 
     if (previewResultAvailable) {
-        const targetResultTime = previewMode === 'sample' ? relativeTime : previewVideoOriginal.currentTime;
-        const drift = targetResultTime - previewVideoResult.currentTime;
-        if (!previewVideoResult.seeking && Math.abs(drift) > 0.5) {
-            previewVideoResult.currentTime = targetResultTime;
-            previewVideoResult.playbackRate = 1;
+        const originalPresentedTime = presentedVideoTime(previewVideoOriginal);
+        const targetResultTime = previewMode === 'sample'
+            ? clamp(originalPresentedTime - start, 0, duration || 0)
+            : originalPresentedTime;
+        const drift = targetResultTime - presentedVideoTime(previewVideoResult);
+        if (!previewVideoResult.seeking && Math.abs(drift) > 0.15) {
+            resyncPreviewPair(previewVideoOriginal.currentTime, targetResultTime);
         } else if (!previewVideoResult.paused && !previewVideoResult.ended) {
-            // Small continuous corrections avoid the visible stutter caused
-            // by assigning currentTime every few frames.
-            previewVideoResult.playbackRate = Math.abs(drift) < 0.03
-                ? 1
-                : clamp(1 + drift * 0.2, 0.95, 1.05);
+            previewVideoResult.playbackRate = previewDriftPlaybackRate(drift);
         }
     }
 }
@@ -969,11 +1057,14 @@ function enterSamplePreview() {
     applyPreviewZoom();
     pausePreviewPlayback();
     seekPreviewTo(currentSample.start);
-    prepareOriginalLoopBuffer();
+    sampleLoopGeneration++;
+    prepareSampleLoopPair();
     updatePreviewPlayPauseIcon();
 }
 
 function resetSampleMode() {
+    sampleLoopGeneration++;
+    preparedSamplePair = null;
     previewMode = 'normal';
     updateSampleButtonState();
     discardCurrentSample();
@@ -1112,6 +1203,8 @@ function renderActivePreview(resumeTime = null, preserveZoom = false) {
         previewVideoResult.removeAttribute('src');
         metaResult.textContent = '';
     }
+    previewVideoResultBuffer.removeAttribute('src');
+    previewVideoResultBuffer.load();
 
     if (result && result.srcMeta && result.outMeta) {
         const before = result.srcMeta.sizeBytes ?? item.size;
@@ -1196,7 +1289,7 @@ function seekPreviewBy(deltaSeconds) {
 
 function adjustPreviewVolume(delta) {
     const volume = clamp(previewVideoResult.volume + delta, 0, 1);
-    [...originalPreviewVideos(), previewVideoResult].forEach((video) => { video.volume = volume; });
+    [...originalPreviewVideos(), ...resultPreviewVideos()].forEach((video) => { video.volume = volume; });
     document.getElementById('preview-volume').textContent = `音量 ${Math.round(volume * 100)}%`;
 }
 
@@ -1909,7 +2002,10 @@ eagle.onPluginCreate(async (plugin) => {
     previewVideoOriginalPrimary = document.getElementById('preview-video-original');
     previewVideoOriginalBuffer = document.getElementById('preview-video-original-buffer');
     previewVideoOriginal = previewVideoOriginalPrimary;
-    previewVideoResult = document.getElementById('preview-video-result');
+    previewVideoResultPrimary = document.getElementById('preview-video-result');
+    previewVideoResultBuffer = document.getElementById('preview-video-result-buffer');
+    previewVideoResult = previewVideoResultPrimary;
+    [...originalPreviewVideos(), ...resultPreviewVideos()].forEach(trackPresentedVideoFrames);
     restorePanelWidths();
     restoreSettings();
     updateCrfValueLabel();
@@ -2005,6 +2101,10 @@ eagle.onPluginCreate(async (plugin) => {
         });
         video.addEventListener('ended', () => {
             if (video !== previewVideoOriginal) return;
+            if (previewMode === 'sample' && currentSample) {
+                loopSamplePreview();
+                return;
+            }
             stopPreviewSyncLoop();
             if (previewResultAvailable) previewVideoResult.pause();
         });
@@ -2022,9 +2122,11 @@ eagle.onPluginCreate(async (plugin) => {
     // queued by the previous loop after the video has already sought back to
     // zero; re-check the current media state so that stale event cannot start
     // another loop and make the opening frames repeat.
-    previewVideoResult.addEventListener('ended', () => {
-        if (previewMode !== 'sample' || !currentSample) return;
-        if (shouldLoopSampleResult(previewVideoResult)) loopSamplePreview();
+    resultPreviewVideos().forEach((video) => {
+        video.addEventListener('ended', () => {
+            if (video !== previewVideoResult || previewMode !== 'sample' || !currentSample) return;
+            if (shouldLoopSampleResult(video)) loopSamplePreview();
+        });
     });
 
     const seekEl = document.getElementById('preview-seek');

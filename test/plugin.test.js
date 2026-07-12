@@ -39,10 +39,13 @@ function loadPluginLogic() {
     const source = fs.readFileSync(path.join(__dirname, '..', 'js', 'plugin.js'), 'utf8');
     vm.runInContext(`${source}\n;globalThis.__testExports = {
         cancelPendingVideoReadyWaits,
+        activatePreviewPair,
+        activePreviewPair,
         currentPreviewWindow,
         getPreviewZoom: () => ({ ...previewZoom }),
         presentFirstPreviewFrame,
         primeFirstPreviewFrame,
+        previewDriftPlaybackRate,
         restorePreviewTime,
         seekPreviewTo,
         setPreviewTestState: (state) => {
@@ -52,7 +55,9 @@ function loadPluginLogic() {
             previewVideoOriginalPrimary = state.primary;
             previewVideoOriginalBuffer = state.buffer;
             previewVideoOriginal = state.original || state.primary;
-            previewVideoResult = state.result;
+            previewVideoResultPrimary = state.result;
+            previewVideoResultBuffer = state.resultBuffer || null;
+            previewVideoResult = state.activeResult || state.result;
             previewDurationSec = state.durationSec || 0;
             previewZoom = state.zoom || { scale: 1, tx: 0, ty: 0 };
         },
@@ -381,6 +386,30 @@ test('preview audio uses one source and falls back to the original', () => {
     assert.equal(primary.muted, false);
     assert.equal(buffer.muted, false);
     assert.equal(result.muted, true);
+});
+
+test('preview pairs switch original and result buffers atomically', () => {
+    const { activatePreviewPair, activePreviewPair, setPreviewTestState } = loadPluginLogic();
+    const primary = fakeVideo({ hidden: false });
+    const buffer = fakeVideo({ hidden: true });
+    const result = fakeVideo({ hidden: false });
+    const resultBuffer = fakeVideo({ hidden: true });
+    setPreviewTestState({ primary, buffer, result, resultBuffer });
+    activatePreviewPair({ original: buffer, result: resultBuffer });
+    assert.equal(activePreviewPair().original, buffer);
+    assert.equal(activePreviewPair().result, resultBuffer);
+    assert.equal(primary.hidden, true);
+    assert.equal(result.hidden, true);
+    assert.equal(buffer.hidden, false);
+    assert.equal(resultBuffer.hidden, false);
+});
+
+test('preview drift correction ignores tiny drift and clamps gentle catch-up', () => {
+    const { previewDriftPlaybackRate } = loadPluginLogic();
+    assert.equal(previewDriftPlaybackRate(0.02), 1);
+    assert.equal(previewDriftPlaybackRate(0.1), 1.02);
+    assert.equal(previewDriftPlaybackRate(1), 1.05);
+    assert.equal(previewDriftPlaybackRate(-1), 0.95);
 });
 
 test('preview zoom preserves a dragged focal point and recenters at minimum', () => {
