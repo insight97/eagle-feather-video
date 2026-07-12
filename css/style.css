@@ -272,6 +272,15 @@ html, body {
     border-left: 1px solid #393a3e;
 }
 
+#selection-help-popover section:first-child {
+    grid-column: 1 / -1;
+}
+
+#selection-help-popover section:nth-child(2) {
+    padding-left: 0;
+    border-left: 0;
+}
+
 #selection-help-popover h4 {
     margin: 0 0 8px;
     color: #ddd;
@@ -330,6 +339,10 @@ html, body {
         padding-left: 0;
         border-top: 1px solid #393a3e;
         border-left: 0;
+    }
+
+    #selection-help-popover section:first-child {
+        grid-column: auto;
     }
 }
 
