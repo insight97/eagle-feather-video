@@ -86,5 +86,10 @@ const tempFileUtils = {
     deleteFileWithRetry,
 };
 
-if (typeof module !== 'undefined' && module.exports) module.exports = tempFileUtils;
-if (typeof globalThis !== 'undefined') Object.assign(globalThis, tempFileUtils);
+// Classic scripts in Eagle's renderer may expose a `module` object whose
+// relative require base is not the plugin directory. Export CommonJS only in
+// Node (tests); the renderer consumes one explicit global namespace.
+if (typeof window === 'undefined' && typeof module !== 'undefined' && module.exports) {
+    module.exports = tempFileUtils;
+}
+if (typeof globalThis !== 'undefined') globalThis.TempFileUtils = tempFileUtils;

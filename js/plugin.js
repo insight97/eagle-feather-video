@@ -53,22 +53,27 @@ function clamp(value, min, max) {
 }
 
 function deleteTempFile(path) {
-    const deleter = globalThis.deleteFileWithRetry;
+    const deleter = globalThis.TempFileUtils?.deleteFileWithRetry;
     return typeof deleter === 'function'
         ? deleter(path)
         : Promise.resolve({ deleted: false, skipped: true });
 }
 
 async function cleanupOrphanedTempFilesAtStartup() {
-    const cleaner = globalThis.cleanupOrphanedTempFiles;
+    const cleaner = globalThis.TempFileUtils?.cleanupOrphanedTempFiles;
     if (typeof cleaner !== 'function') return null;
 
-    const result = await cleaner({ olderThanMs: TEMP_ORPHAN_MAX_AGE_MS });
-    if (result.deleted > 0) log(`啟動時清理 ${result.deleted} 個舊暫存檔`);
-    if (result.failed.length > 0) {
-        log(`有 ${result.failed.length} 個舊暫存檔無法清理，將稍後重試`);
+    try {
+        const result = await cleaner({ olderThanMs: TEMP_ORPHAN_MAX_AGE_MS });
+        if (result.deleted > 0) log(`啟動時清理 ${result.deleted} 個舊暫存檔`);
+        if (result.failed.length > 0) {
+            log(`有 ${result.failed.length} 個舊暫存檔無法清理，將稍後重試`);
+        }
+        return result;
+    } catch (err) {
+        log(`舊暫存檔清理失敗: ${err.message}`);
+        return null;
     }
-    return result;
 }
 
 function getItemRow(itemId) {
@@ -1996,13 +2001,12 @@ eagle.onPluginCreate(async (plugin) => {
 
     // Independent: one reads the current Eagle selection, the other checks
     // the FFmpeg dependency plugin -- no reason to pay their latency serially.
-    await Promise.all([
-        loadSelectedItems(),
-        checkFfmpeg(),
-        cleanupOrphanedTempFilesAtStartup(),
-    ]);
+    await Promise.all([loadSelectedItems(), checkFfmpeg()]);
     // NVENC detection needs a working ffmpeg binary to test against.
     if (ffmpegReady) await detectAndApplyNvenc();
+    // Orphan cleanup is maintenance work; never make initial selection or
+    // FFmpeg readiness wait for a large/locked Windows temp directory.
+    void cleanupOrphanedTempFilesAtStartup();
 });
 
 eagle.onPluginRun(async () => {

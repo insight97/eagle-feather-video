@@ -2,14 +2,13 @@
 // and drives ffmpeg/ffprobe via child_process. No network calls -- everything
 // runs against local binaries whose paths Eagle resolves for us.
 
-const localTempFileUtils = typeof module !== 'undefined' && module.exports
+const localTempFileUtils = typeof window === 'undefined' && typeof module !== 'undefined' && module.exports
     ? require('./temp-file-utils')
     : null;
 
 function deleteFfmpegTempFile(filePath) {
-    const deleter = typeof globalThis.deleteFileWithRetry === 'function'
-        ? globalThis.deleteFileWithRetry
-        : localTempFileUtils?.deleteFileWithRetry;
+    const deleter = globalThis.TempFileUtils?.deleteFileWithRetry
+        || localTempFileUtils?.deleteFileWithRetry;
     return deleter ? deleter(filePath) : Promise.resolve({ deleted: false, skipped: true });
 }
 

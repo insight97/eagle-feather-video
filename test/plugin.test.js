@@ -115,8 +115,7 @@ function loadPluginLogic() {
             onPluginBeforeExit() {},
         },
         setTimeout,
-        cleanupOrphanedTempFiles,
-        deleteFileWithRetry,
+        TempFileUtils: { cleanupOrphanedTempFiles, deleteFileWithRetry },
         applyTagRules,
         calculateSizeChange,
         formatBytes,
@@ -428,6 +427,26 @@ test('startup cleanup removes only stale owned temp files', async () => {
     } finally {
         fs.rmSync(tempDir, { recursive: true, force: true });
     }
+});
+
+test('renderer scripts do not use a relative CommonJS require', () => {
+    const context = {
+        module: { exports: {} },
+        setTimeout,
+        window: {},
+        require(specifier) {
+            if (specifier.startsWith('.')) throw new Error(`unexpected relative require: ${specifier}`);
+            return require(specifier);
+        },
+    };
+    vm.createContext(context);
+    const tempUtilsSource = fs.readFileSync(path.join(__dirname, '..', 'js', 'temp-file-utils.js'), 'utf8');
+    const ffmpegSource = fs.readFileSync(path.join(__dirname, '..', 'js', 'ffmpeg-client.js'), 'utf8');
+    vm.runInContext(tempUtilsSource, context);
+    vm.runInContext(`${ffmpegSource}\n;globalThis.__ffmpegLoaded = typeof FFmpegClient === 'function';`, context);
+
+    assert.equal(context.__ffmpegLoaded, true);
+    assert.equal(typeof context.TempFileUtils?.deleteFileWithRetry, 'function');
 });
 
 function fakeVideo(overrides = {}) {
