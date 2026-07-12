@@ -138,10 +138,26 @@ html, body {
     color: #81c784;
     font-size: 16px;
     font-weight: 700;
+    cursor: help;
 }
 
 #hwaccel-status.unavailable {
     color: #ef5350;
+}
+
+#hwaccel-field {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+#hwaccel-field .checkbox-label {
+    flex: 0 0 auto;
+}
+
+#hwaccel-field #hwaccel-status {
+    flex: 0 0 auto;
 }
 
 /* ---- three-column workspace ---- */
@@ -252,14 +268,14 @@ html, body {
     top: 50%;
     left: 50%;
     z-index: 100;
-    width: min(680px, calc(100vw - 48px));
-    max-height: min(520px, calc(100vh - 48px));
+    width: min(900px, calc(100vw - 48px));
+    max-height: calc(100vh - 48px);
     overflow-y: auto;
     box-sizing: border-box;
     display: grid;
-    grid-template-columns: minmax(220px, 0.8fr) minmax(320px, 1.2fr);
-    gap: 24px;
-    padding: 20px;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    padding: 18px;
     transform: translate(-50%, -50%);
     background: #242528;
     border: 1px solid #44464b;
@@ -267,25 +283,35 @@ html, body {
     box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
 }
 
-#selection-help-popover section + section {
-    padding-left: 24px;
-    border-left: 1px solid #393a3e;
+#selection-help-popover > h3 {
+    grid-column: 1 / -1;
+    margin: 0 0 2px;
+    color: #eee;
+    font-size: 13px;
+    font-weight: 600;
 }
 
 #selection-help-popover section:first-child {
-    grid-column: 1 / -1;
+    grid-row: auto;
 }
 
-#selection-help-popover section:nth-child(2) {
-    padding-left: 0;
-    border-left: 0;
+#selection-help-popover section {
+    min-width: 0;
+    padding: 12px;
+    background: #2b2c30;
+    border: 1px solid #3d3f44;
+    border-radius: 6px;
+}
+
+#selection-help-popover section + section {
+    margin: 0;
 }
 
 #selection-help-popover h4 {
-    margin: 0 0 8px;
-    color: #ddd;
+    margin: 0 0 10px;
+    color: #cfdcff;
     font-size: 11px;
-    text-transform: uppercase;
+    font-weight: 600;
 }
 
 #selection-help-popover dl {
@@ -295,9 +321,10 @@ html, body {
 #selection-help-popover dl > div {
     display: grid;
     grid-template-columns: minmax(96px, 1fr) 1fr;
-    gap: 10px;
+    gap: 12px;
     align-items: center;
-    min-height: 26px;
+    min-height: 28px;
+    padding: 2px 0;
 }
 
 #selection-help-popover dt,
@@ -308,6 +335,7 @@ html, body {
 
 #selection-help-popover dt {
     color: #bbb;
+    text-align: right;
 }
 
 #selection-help-popover dd {
@@ -320,7 +348,7 @@ html, body {
     border: 1px solid #4a4b4f;
     border-bottom-color: #5c5d62;
     border-radius: 3px;
-    background: #303134;
+    background: #34363b;
     color: #ddd;
     font-family: inherit;
     font-size: 10px;
@@ -328,21 +356,19 @@ html, body {
     white-space: nowrap;
 }
 
-@media (max-width: 620px) {
+@media (max-width: 760px) {
     #selection-help-popover {
-        grid-template-columns: 1fr;
-        gap: 16px;
-    }
-
-    #selection-help-popover section + section {
-        padding-top: 16px;
-        padding-left: 0;
-        border-top: 1px solid #393a3e;
-        border-left: 0;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 
     #selection-help-popover section:first-child {
-        grid-column: auto;
+        grid-row: auto;
+    }
+}
+
+@media (max-width: 520px) {
+    #selection-help-popover {
+        grid-template-columns: 1fr;
     }
 }
 
@@ -793,6 +819,7 @@ html, body {
     display: flex;
     align-items: center;
     gap: 6px;
+    white-space: nowrap;
     font-size: 13px !important;
     color: #ddd !important;
     text-transform: none !important;

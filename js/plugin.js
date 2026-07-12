@@ -126,6 +126,7 @@ function setupMarqueeSelect(panelEl, marqueeEl) {
     let startY = 0;
     let baseSelection = new Set();
     let rowRects = new Map(); // itemId -> DOMRect, snapshotted once per drag (rows don't move mid-drag)
+    let suppressNextClick = false;
 
     const setMarqueeRect = (x1, y1, x2, y2) => {
         const left = Math.min(x1, x2);
@@ -138,7 +139,8 @@ function setupMarqueeSelect(panelEl, marqueeEl) {
     };
 
     trackDrag(panelEl, {
-        shouldStart: (event) => event.button === 0 && !event.target.closest('li, button, input, summary'),
+        shouldStart: (event) => event.button === 0
+            && !event.target.closest('button, input, summary, #selection-help-popover'),
         onStart: (event) => {
             document.getElementById('item-list').focus();
             draggedEnough = false;
@@ -166,12 +168,23 @@ function setupMarqueeSelect(panelEl, marqueeEl) {
         },
         onEnd: () => {
             marqueeEl.hidden = true;
+            suppressNextClick = draggedEnough;
             if (!draggedEnough) {
                 selectedForBulk = new Set(); // plain click on empty list space clears the selection
                 updateBatchActionsVisibility();
             }
         },
     });
+
+    // A drag that starts on a row still emits a click on mouseup. Swallow
+    // that synthetic click so the rectangle selection is not replaced by a
+    // single-item selection.
+    panelEl.addEventListener('click', (event) => {
+        if (!suppressNextClick) return;
+        suppressNextClick = false;
+        event.preventDefault();
+        event.stopPropagation();
+    }, true);
 }
 
 function clearAllTempPreviews() {
@@ -281,6 +294,7 @@ async function detectAndApplyNvenc() {
     status.textContent = available ? '✓' : '✕';
     status.classList.toggle('unavailable', !available);
     status.title = available ? 'NVENC 可用' : 'NVENC 不可用';
+    status.setAttribute('aria-label', status.title);
     if (!available) {
         checkbox.checked = false;
         const reason = ffmpegClient.getNvencError();
