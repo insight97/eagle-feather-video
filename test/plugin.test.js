@@ -42,6 +42,7 @@ function loadPluginLogic() {
         activatePreviewPair,
         activePreviewPair,
         currentPreviewWindow,
+        getPreviewPairs: () => previewPairs,
         getPreviewZoom: () => ({ ...previewZoom }),
         presentFirstPreviewFrame,
         primeFirstPreviewFrame,
@@ -53,12 +54,15 @@ function loadPluginLogic() {
             previewMode = state.mode || 'normal';
             currentSample = state.sample || null;
             previewResultAvailable = !!state.resultAvailable;
-            previewVideoOriginalPrimary = state.primary;
-            previewVideoOriginalBuffer = state.buffer;
-            previewVideoOriginal = state.original || state.primary;
-            previewVideoResultPrimary = state.result;
-            previewVideoResultBuffer = state.resultBuffer || null;
-            previewVideoResult = state.activeResult || state.result;
+            previewPairs = [
+                { original: state.primary, result: state.result },
+                { original: state.buffer, result: state.resultBuffer || null },
+            ];
+            const usesBuffer = state.original && state.original === state.buffer
+                || state.activeResult && state.activeResult === state.resultBuffer;
+            activePreviewPairIndex = usesBuffer ? 1 : 0;
+            previewVideoOriginal = previewPairs[activePreviewPairIndex].original;
+            previewVideoResult = previewPairs[activePreviewPairIndex].result;
             previewDurationSec = state.durationSec || 0;
             previewZoom = state.zoom || { scale: 1, tx: 0, ty: 0 };
         },
@@ -415,13 +419,13 @@ test('preview media cleanup releases both active and buffered pairs', () => {
 });
 
 test('preview pairs switch original and result buffers atomically', () => {
-    const { activatePreviewPair, activePreviewPair, setPreviewTestState } = loadPluginLogic();
+    const { activatePreviewPair, activePreviewPair, getPreviewPairs, setPreviewTestState } = loadPluginLogic();
     const primary = fakeVideo({ hidden: false });
     const buffer = fakeVideo({ hidden: true });
     const result = fakeVideo({ hidden: false });
     const resultBuffer = fakeVideo({ hidden: true });
     setPreviewTestState({ primary, buffer, result, resultBuffer });
-    activatePreviewPair({ original: buffer, result: resultBuffer });
+    activatePreviewPair(getPreviewPairs()[1]);
     assert.equal(activePreviewPair().original, buffer);
     assert.equal(activePreviewPair().result, resultBuffer);
     assert.equal(primary.hidden, true);

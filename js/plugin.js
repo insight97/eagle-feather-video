@@ -27,12 +27,10 @@ let itemRows = new Map(); // itemId -> <li> element, grown via appendItemRows() 
 let selectedForBulk = new Set(); // itemIds selected via click/ctrl+click/shift+click
 let selectionAnchorId = null; // last non-shift click, range base for shift+click
 let activeItemId = null;
-let previewVideoOriginal = null; // cached in onPluginCreate; static element, never recreated
-let previewVideoOriginalPrimary = null;
-let previewVideoOriginalBuffer = null; // pre-seeked sample-loop buffer; alternates with primary
+let previewPairs = []; // [{ original, result }, { original, result }], active and preloaded sample-loop pair
+let activePreviewPairIndex = 0;
+let previewVideoOriginal = null;
 let previewVideoResult = null;
-let previewVideoResultPrimary = null;
-let previewVideoResultBuffer = null; // paired with the original buffer for gapless sample loops
 let previewZoom = { scale: 1, tx: 0, ty: 0 }; // shared by both panes -- one zoom/pan state, not per-video
 let previewSeeking = false; // true while the user is dragging the shared seek bar, so timeupdate doesn't fight the drag
 let previewMode = 'normal'; // 'normal' | 'sample' -- see enterSamplePreview()/exitSamplePreview()
@@ -483,8 +481,7 @@ const PREVIEW_KEYBOARD_PAN_STEP = 120;
 
 function applyPreviewZoom() {
     const transform = `translate(${previewZoom.tx}px, ${previewZoom.ty}px) scale(${previewZoom.scale})`;
-    previewVideoOriginalPrimary.style.transform = transform;
-    previewVideoOriginalBuffer.style.transform = transform;
+    originalPreviewVideos().forEach((video) => { video.style.transform = transform; });
     resultPreviewVideos().forEach((video) => { video.style.transform = transform; });
 }
 
@@ -645,29 +642,25 @@ function presentedVideoTime(video) {
 }
 
 function originalPreviewVideos() {
-    return [previewVideoOriginalPrimary, previewVideoOriginalBuffer].filter(Boolean);
+    return previewPairs.map((pair) => pair.original).filter(Boolean);
 }
 
 function resultPreviewVideos() {
-    return [previewVideoResultPrimary, previewVideoResultBuffer].filter(Boolean);
+    return previewPairs.map((pair) => pair.result).filter(Boolean);
 }
 
 function activePreviewPair() {
-    const usesPrimary = previewVideoOriginal === previewVideoOriginalPrimary;
-    return {
-        original: previewVideoOriginal,
-        result: usesPrimary ? previewVideoResultPrimary : previewVideoResultBuffer,
-    };
+    return previewPairs[activePreviewPairIndex];
 }
 
 function inactivePreviewPair() {
-    const usesPrimary = previewVideoOriginal === previewVideoOriginalPrimary;
-    return usesPrimary
-        ? { original: previewVideoOriginalBuffer, result: previewVideoResultBuffer }
-        : { original: previewVideoOriginalPrimary, result: previewVideoResultPrimary };
+    return previewPairs[activePreviewPairIndex === 0 ? 1 : 0];
 }
 
 function activatePreviewPair(pair) {
+    const pairIndex = previewPairs.indexOf(pair);
+    if (pairIndex === -1) throw new Error('未知的預覽影片組');
+    activePreviewPairIndex = pairIndex;
     previewVideoOriginal = pair.original;
     previewVideoResult = pair.result;
     originalPreviewVideos().forEach((video) => { video.hidden = video !== pair.original; });
@@ -676,8 +669,8 @@ function activatePreviewPair(pair) {
 }
 
 function activateOriginalPreviewVideo(video) {
-    const result = video === previewVideoOriginalPrimary ? previewVideoResultPrimary : previewVideoResultBuffer;
-    activatePreviewPair({ original: video, result });
+    const pair = previewPairs.find((candidate) => candidate.original === video);
+    if (pair) activatePreviewPair(pair);
 }
 
 function setVideoTime(video, seconds, tolerance = 0.001) {
@@ -1097,7 +1090,9 @@ function renderActivePreview(resumeTime = null, preserveZoom = false) {
     const metaOriginal = document.getElementById('preview-meta-original');
     const metaResult = document.getElementById('preview-meta-result');
 
-    activateOriginalPreviewVideo(previewVideoOriginalPrimary);
+    const primaryPair = previewPairs[0];
+    const bufferPair = previewPairs[1];
+    activatePreviewPair(primaryPair);
     if (preserveZoom) applyPreviewZoom();
     else resetPreviewZoom();
     pausePreviewPlayback();
@@ -1148,31 +1143,31 @@ function renderActivePreview(resumeTime = null, preserveZoom = false) {
     updatePreviewPlayPauseIcon();
 
     originalPlaceholder.hidden = true;
-    previewVideoOriginalPrimary.hidden = false;
+    primaryPair.original.hidden = false;
     document.getElementById('preview-play-pause').disabled = false;
     document.getElementById('preview-seek').disabled = false;
-    previewVideoOriginalPrimary.onerror = () => {
+    primaryPair.original.onerror = () => {
         if (activeItemId !== requestedItemId) return;
         pausePreviewPlayback();
-        previewVideoOriginalPrimary.hidden = true;
+        primaryPair.original.hidden = true;
         originalPlaceholder.hidden = false;
         document.getElementById('preview-play-pause').disabled = true;
         document.getElementById('preview-seek').disabled = true;
         metaOriginal.textContent = '瀏覽器不支援此影片格式';
     };
-    previewVideoOriginalPrimary.onloadedmetadata = () => {
+    primaryPair.original.onloadedmetadata = () => {
         if (activeItemId !== requestedItemId) return;
-        if (!restorePreviewTime(previewVideoOriginalPrimary, resumeTime)) {
-            primeFirstPreviewFrame(previewVideoOriginalPrimary);
+        if (!restorePreviewTime(primaryPair.original, resumeTime)) {
+            primeFirstPreviewFrame(primaryPair.original);
         }
     };
-    previewVideoOriginalPrimary.onloadeddata = () => {
+    primaryPair.original.onloadeddata = () => {
         if (activeItemId !== requestedItemId) return;
         originalPlaceholder.hidden = true;
-        presentFirstPreviewFrame(previewVideoOriginalPrimary).catch(() => {});
+        presentFirstPreviewFrame(primaryPair.original).catch(() => {});
     };
-    previewVideoOriginalPrimary.src = fileUrlFor(item.filePath);
-    previewVideoOriginalBuffer.removeAttribute('src');
+    primaryPair.original.src = fileUrlFor(item.filePath);
+    bufferPair.original.removeAttribute('src');
     metaOriginal.textContent = '讀取中...';
     probeOriginal(item).then((srcMeta) => {
         if (activeItemId !== requestedItemId) return; // selection moved on before this resolved
@@ -1202,8 +1197,8 @@ function renderActivePreview(resumeTime = null, preserveZoom = false) {
         previewVideoResult.removeAttribute('src');
         metaResult.textContent = '';
     }
-    previewVideoResultBuffer.removeAttribute('src');
-    previewVideoResultBuffer.load();
+    bufferPair.result.removeAttribute('src');
+    bufferPair.result.load();
 
     if (result && result.srcMeta && result.outMeta) {
         const before = result.srcMeta.sizeBytes ?? item.size;
@@ -1998,12 +1993,17 @@ function confirmDiscardPendingResults() {
 eagle.onPluginCreate(async (plugin) => {
     log(`外掛已載入 (${plugin.manifest.name} v${plugin.manifest.version})`);
 
-    previewVideoOriginalPrimary = document.getElementById('preview-video-original');
-    previewVideoOriginalBuffer = document.getElementById('preview-video-original-buffer');
-    previewVideoOriginal = previewVideoOriginalPrimary;
-    previewVideoResultPrimary = document.getElementById('preview-video-result');
-    previewVideoResultBuffer = document.getElementById('preview-video-result-buffer');
-    previewVideoResult = previewVideoResultPrimary;
+    previewPairs = [
+        {
+            original: document.getElementById('preview-video-original'),
+            result: document.getElementById('preview-video-result'),
+        },
+        {
+            original: document.getElementById('preview-video-original-buffer'),
+            result: document.getElementById('preview-video-result-buffer'),
+        },
+    ];
+    activatePreviewPair(previewPairs[0]);
     [...originalPreviewVideos(), ...resultPreviewVideos()].forEach(trackPresentedVideoFrames);
     restorePanelWidths();
     restoreSettings();
