@@ -9,14 +9,6 @@ const itemStateStore = new ItemStateStore();
 
 let ffmpegReady = false;
 let selectedItems = [];
-let currentAbortController = null;
-let activeBatchPromise = null;
-let resolveActiveBatch = null;
-let compressionQueue = []; // [{ item, settings }], settings are snapshotted when enqueued
-let queuedCompressionItemIds = new Set();
-let runningCompressionTasks = new Map(); // itemId -> { promise, controller }
-let schedulerConcurrency = 1;
-let compressionCancelling = false;
 let currentEstimateAbortController = null;
 let activeEstimatePromise = null;
 let activeSavePromises = new Map(); // itemId -> in-flight Eagle add/replace promise
@@ -49,6 +41,20 @@ const pendingVideoReadyCancels = {
     resync: new Set(),
 };
 let previewFramePriming = false;
+const compressionScheduler = new CompressionScheduler({
+    runJob: ({ item, settings }, signal) => compressOneItem(item, settings, signal),
+    onJobQueued: ({ item }) => setItemStatus(item.id, '排隊中...'),
+    onJobCancelled: ({ item }) => setItemStatus(item.id, '已取消，可調整參數後重新壓縮', 'error'),
+    onStateChange: () => updateStartButtonState(),
+    onSessionStart: () => {
+        document.getElementById('total-savings-result').hidden = true;
+        setBatchRunningUI(true);
+    },
+    onSessionFinish: ({ cancelled }) => {
+        setBatchRunningUI(false);
+        if (!cancelled) showTotalSavingsSummary();
+    },
+});
 
 function fileUrlFor(localPath) {
     return require('url').pathToFileURL(localPath).href;
@@ -297,15 +303,15 @@ async function detectAndApplyNvenc() {
 // Shared readiness gate for both compression scopes. Item-specific pending
 // and saving state is handled separately by canCompressItem().
 function canStart() {
-    return ffmpegReady && !currentEstimateAbortController && !compressionCancelling;
+    return ffmpegReady && !currentEstimateAbortController && !compressionScheduler.cancelling;
 }
 
 function canCompressItem(item) {
     return !!item
         && !itemStateStore.hasPending(item.id)
         && !activeSavePromises.has(item.id)
-        && !queuedCompressionItemIds.has(item.id)
-        && !runningCompressionTasks.has(item.id);
+        && !compressionScheduler.isQueued(item.id)
+        && !compressionScheduler.isRunning(item.id);
 }
 
 function selectedItemIdsForAction() {
@@ -317,12 +323,10 @@ function selectedItemIdsForAction() {
 function updateCancelButtonsState() {
     const selectedIds = selectedItemIdsForAction();
     const hasSelectedTask = Array.from(selectedIds).some((id) => (
-        queuedCompressionItemIds.has(id) || (
-            runningCompressionTasks.has(id) && !runningCompressionTasks.get(id).controller.signal.aborted
-        )
+        compressionScheduler.isQueued(id) || compressionScheduler.isRunningAndActive(id)
     ));
-    document.getElementById('cancel-selected-button').disabled = !hasSelectedTask || compressionCancelling;
-    document.getElementById('cancel-button').disabled = !activeBatchPromise || compressionCancelling;
+    document.getElementById('cancel-selected-button').disabled = !hasSelectedTask || compressionScheduler.cancelling;
+    document.getElementById('cancel-button').disabled = !compressionScheduler.active || compressionScheduler.cancelling;
 }
 
 function updateStartButtonState() {
@@ -1305,7 +1309,7 @@ function removeSelectedItemsFromList() {
     if (requestedIds.size === 0) return;
 
     const blockedIds = new Set(Array.from(requestedIds).filter((id) => (
-        runningCompressionTasks.has(id) || activeSavePromises.has(id)
+        compressionScheduler.isRunning(id) || activeSavePromises.has(id)
     )));
     const removableIds = new Set(Array.from(requestedIds).filter((id) => !blockedIds.has(id) && itemRows.has(id)));
     if (removableIds.size === 0) {
@@ -1321,9 +1325,8 @@ function removeSelectedItemsFromList() {
         releasePreviewMediaSources();
     }
 
-    compressionQueue = compressionQueue.filter(({ item }) => !removableIds.has(item.id));
+    compressionScheduler.removeQueued(removableIds);
     for (const itemId of removableIds) {
-        queuedCompressionItemIds.delete(itemId);
         discardPendingResult(itemId);
         const state = itemStateStore.remove(itemId);
         if (state?.saved) deleteTempFile(state.saved.path);
@@ -1344,7 +1347,6 @@ function removeSelectedItemsFromList() {
         else renderActivePreview();
     }
 
-    pumpCompressionQueue();
     updateBatchActionsVisibility();
     log(`已從清單移除 ${removableIds.size} 支影片（不會刪除 Eagle 原始檔）`);
     if (blockedIds.size > 0) log(`另有 ${blockedIds.size} 支正在壓縮或存檔，未移除`);
@@ -1675,7 +1677,7 @@ function validateSettingsOrGetError(settings) {
 }
 
 function startBatch(items, scopeLabel) {
-    if (currentEstimateAbortController || compressionCancelling) return;
+    if (currentEstimateAbortController || compressionScheduler.cancelling) return;
     const itemsToCompress = items.filter(canCompressItem);
     if (itemsToCompress.length === 0) {
         log('沒有可壓縮的影片；待確認或正在存檔的項目會先略過');
@@ -1690,22 +1692,15 @@ function startBatch(items, scopeLabel) {
     }
     persistSettings();
 
-    const wasRunning = !!activeBatchPromise;
-    schedulerConcurrency = settings.concurrency;
-    for (const item of itemsToCompress) {
-        compressionQueue.push({ item, settings: { ...settings } });
-        queuedCompressionItemIds.add(item.id);
-        setItemStatus(item.id, '排隊中...');
-    }
+    const wasRunning = compressionScheduler.active;
+    const jobs = itemsToCompress.map((item) => ({ item, settings: { ...settings } }));
 
     log(wasRunning
-        ? `已加入壓縮佇列：${itemsToCompress.length} 支影片（等待 ${compressionQueue.length} 支）`
+        ? `已加入壓縮佇列：${itemsToCompress.length} 支影片（等待 ${compressionScheduler.pendingCount + jobs.length} 支）`
         : settings.concurrency > 1
             ? `開始壓縮${scopeLabel}：${itemsToCompress.length} 支影片（同時處理 ${settings.concurrency} 支）`
             : `開始壓縮${scopeLabel}：${itemsToCompress.length} 支影片`);
-    ensureCompressionSession();
-    pumpCompressionQueue();
-    updateStartButtonState();
+    compressionScheduler.enqueue(jobs, { concurrency: settings.concurrency });
 }
 
 // Estimates output size for whichever item is currently active in the
@@ -1846,14 +1841,6 @@ async function compressOneItem(item, settings, signal) {
     }
 }
 
-function ensureCompressionSession() {
-    if (activeBatchPromise) return;
-    document.getElementById('total-savings-result').hidden = true;
-    currentAbortController = new AbortController();
-    activeBatchPromise = new Promise((resolve) => { resolveActiveBatch = resolve; });
-    setBatchRunningUI(true);
-}
-
 function showTotalSavingsSummary() {
     const results = itemStateStore.resultEntries();
 
@@ -1881,84 +1868,20 @@ function showTotalSavingsSummary() {
     summary.hidden = false;
 }
 
-function finishCompressionSession() {
-    if (!activeBatchPromise || compressionQueue.length > 0 || runningCompressionTasks.size > 0) return;
-    const resolve = resolveActiveBatch;
-    const wasCancelled = currentAbortController?.signal.aborted;
-    currentAbortController = null;
-    activeBatchPromise = null;
-    resolveActiveBatch = null;
-    compressionCancelling = false;
-    setBatchRunningUI(false);
-    updateStartButtonState();
-    if (!wasCancelled) showTotalSavingsSummary();
-    resolve?.();
-}
-
-function pumpCompressionQueue() {
-    if (!activeBatchPromise) return;
-    if (currentAbortController.signal.aborted) {
-        finishCompressionSession();
-        return;
-    }
-
-    while (compressionQueue.length > 0 && runningCompressionTasks.size < schedulerConcurrency) {
-        const { item, settings } = compressionQueue.shift();
-        queuedCompressionItemIds.delete(item.id);
-
-        const controller = new AbortController();
-        let taskPromise;
-        taskPromise = compressOneItem(item, settings, controller.signal).finally(() => {
-            if (runningCompressionTasks.get(item.id)?.promise === taskPromise) runningCompressionTasks.delete(item.id);
-            pumpCompressionQueue();
-            updateStartButtonState();
-        });
-        runningCompressionTasks.set(item.id, { promise: taskPromise, controller });
-    }
-
-    updateStartButtonState();
-    finishCompressionSession();
-}
-
-function cancelQueuedCompressionTasks(targetIds = null) {
-    let cancelledCount = 0;
-    compressionQueue = compressionQueue.filter((job) => {
-        if (targetIds && !targetIds.has(job.item.id)) return true;
-        queuedCompressionItemIds.delete(job.item.id);
-        setItemStatus(job.item.id, '已取消，可調整參數後重新壓縮', 'error');
-        cancelledCount++;
-        return false;
-    });
-    return cancelledCount;
-}
-
 function cancelSelectedCompression() {
-    if (!activeBatchPromise || compressionCancelling) return;
+    if (!compressionScheduler.active || compressionScheduler.cancelling) return;
     const targetIds = selectedItemIdsForAction();
-    let cancelledCount = cancelQueuedCompressionTasks(targetIds);
-    for (const itemId of targetIds) {
-        const running = runningCompressionTasks.get(itemId);
-        if (!running || running.controller.signal.aborted) continue;
-        running.controller.abort();
-        cancelledCount++;
-    }
+    const cancelledCount = compressionScheduler.cancel(targetIds);
 
     if (cancelledCount > 0) log(`已取消選取的 ${cancelledCount} 支壓縮任務`);
     else log('選取的影片目前沒有排隊或執行中的壓縮任務');
-    pumpCompressionQueue();
-    updateStartButtonState();
 }
 
 function cancelBatch() {
-    if (!currentAbortController) return;
+    if (!compressionScheduler.active) return;
     document.getElementById('cancel-button').disabled = true;
-    compressionCancelling = true;
-    cancelQueuedCompressionTasks();
     log('使用者已取消，正在清空佇列並中斷目前的 ffmpeg 工作...');
-    currentAbortController.abort();
-    for (const { controller } of runningCompressionTasks.values()) controller.abort();
-    updateStartButtonState();
-    finishCompressionSession();
+    compressionScheduler.cancelAll();
 }
 
 // Aborts any in-flight job and waits for it to actually stop, so nothing
@@ -1972,14 +1895,8 @@ function waitAtMost(promise, timeoutMs) {
 }
 
 async function forceStopAllWork() {
-    const batchPromise = activeBatchPromise;
-    if (currentAbortController && !currentAbortController.signal.aborted) {
-        compressionCancelling = true;
-        cancelQueuedCompressionTasks();
-        currentAbortController.abort();
-        for (const { controller } of runningCompressionTasks.values()) controller.abort();
-        finishCompressionSession();
-    }
+    const batchPromise = compressionScheduler.session?.promise;
+    compressionScheduler.cancelAll();
     if (currentEstimateAbortController && !currentEstimateAbortController.signal.aborted) {
         currentEstimateAbortController.abort();
     }
@@ -2172,7 +2089,7 @@ eagle.onPluginCreate(async (plugin) => {
     let readyToClose = false;
     window.onbeforeunload = (event) => {
         if (readyToClose) return; // second pass, after cleanup: let it close
-        if (!currentAbortController && !currentEstimateAbortController && !currentSample
+        if (!compressionScheduler.active && !currentEstimateAbortController && !currentSample
             && !itemStateStore.hasResults() && activeSavePromises.size === 0) return; // nothing to clean up
 
         if (!confirmDiscardPendingResults()) {

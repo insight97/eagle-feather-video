@@ -5,6 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { EagleSaveService } = require('../js/eagle-save-service');
 const { ItemStateStore } = require('../js/item-state-store');
+const { CompressionScheduler } = require('../js/compression-scheduler');
 const { durationFromPacketCountData, parseMediaDuration } = require('../js/ffmpeg-client');
 const {
     applyTagRules,
@@ -14,11 +15,64 @@ const {
     tagsEqual,
 } = require('../js/compression-utils');
 
+function deferred() {
+    let resolve;
+    const promise = new Promise((done) => { resolve = done; });
+    return { promise, resolve };
+}
+
+test('compression scheduler respects concurrency and drains queued jobs', async () => {
+    const gates = new Map();
+    const started = [];
+    const scheduler = new CompressionScheduler({
+        runJob: ({ item }) => {
+            started.push(item.id);
+            const gate = deferred();
+            gates.set(item.id, gate);
+            return gate.promise;
+        },
+    });
+    const done = scheduler.enqueue(['a', 'b', 'c'].map((id) => ({ item: { id } })), { concurrency: 2 });
+    await Promise.resolve();
+    assert.deepEqual(started, ['a', 'b']);
+    assert.equal(scheduler.pendingCount, 1);
+    gates.get('a').resolve();
+    await new Promise(setImmediate);
+    assert.deepEqual(started, ['a', 'b', 'c']);
+    gates.get('b').resolve();
+    gates.get('c').resolve();
+    await done;
+    assert.equal(scheduler.active, false);
+});
+
+test('compression scheduler cancels selected queued and running jobs', async () => {
+    const cancelledQueued = [];
+    const signals = new Map();
+    const scheduler = new CompressionScheduler({
+        runJob: ({ item }, signal) => new Promise((resolve) => {
+            signals.set(item.id, signal);
+            signal.addEventListener('abort', resolve, { once: true });
+        }),
+        onJobCancelled: ({ item }) => cancelledQueued.push(item.id),
+    });
+    const done = scheduler.enqueue(['a', 'b', 'c'].map((id) => ({ item: { id } })), { concurrency: 1 });
+    await Promise.resolve();
+    assert.equal(scheduler.cancel(new Set(['a', 'b'])), 2);
+    assert.equal(signals.get('a').aborted, true);
+    assert.deepEqual(cancelledQueued, ['b']);
+    await Promise.resolve();
+    await Promise.resolve();
+    scheduler.cancelAll();
+    await done;
+    assert.equal(scheduler.active, false);
+});
+
 function loadPluginLogic() {
     const context = {
         AbortController,
         EventTarget,
         EagleSaveService: class {},
+        CompressionScheduler,
         FFmpegClient: class {},
         ItemStateStore: class {},
         require,
