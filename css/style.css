@@ -149,6 +149,29 @@ html, body {
     color: #ef5350;
 }
 
+#close-confirm-dialog {
+    width: min(420px, calc(100vw - 48px));
+    padding: 20px;
+    color: #eee;
+    background: #292929;
+    border: 1px solid #555;
+    border-radius: 8px;
+    box-shadow: 0 12px 36px rgb(0 0 0 / 55%);
+}
+
+#close-confirm-dialog::backdrop {
+    background: rgb(0 0 0 / 60%);
+}
+
+#close-confirm-dialog h3 {
+    margin: 0 0 10px;
+}
+
+#close-confirm-dialog p {
+    margin: 0 0 18px;
+    line-height: 1.5;
+}
+
 #hwaccel-field {
     flex-direction: row;
     flex-wrap: wrap;
@@ -439,7 +462,8 @@ html, body {
 
 /* Discard-button coloring, shared with .item-actions button.discard below. */
 #batch-actions button.discard,
-.item-actions button.discard {
+.item-actions button.discard,
+#close-confirm-dialog button.discard {
     background: transparent;
     border-color: #663333;
     color: #e57373;
@@ -450,7 +474,8 @@ html, body {
 }
 
 #batch-actions button.discard:hover,
-.item-actions button.discard:hover {
+.item-actions button.discard:hover,
+#close-confirm-dialog button.discard:hover {
     background: #a33;
     color: white;
 }

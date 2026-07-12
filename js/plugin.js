@@ -1843,13 +1843,6 @@ async function forceStopAllWork() {
     await waitForActiveTempCleanup();
 }
 
-function confirmDiscardPendingResults() {
-    const pendingCount = itemStateStore.pendingCount();
-    return pendingCount === 0 || window.confirm(
-        `尚有 ${pendingCount} 支已完成的轉檔結果尚未處理。關閉後將刪除這些結果，確定要關閉嗎？`,
-    );
-}
-
 function setupCompressionEvents() {
     document.getElementById('hwaccel-checkbox').addEventListener('change', (event) => {
         document.getElementById('hwaccel-status').hidden = !event.currentTarget.checked;
@@ -2029,6 +2022,10 @@ eagle.onPluginCreate(async (plugin) => {
     // clean up any unsaved preview temp files either way.
     let readyToClose = false;
     let closeCleanupPromise = null;
+    const closeDialog = document.getElementById('close-confirm-dialog');
+    const closeMessage = document.getElementById('close-confirm-message');
+    const closeCancelButton = document.getElementById('close-confirm-cancel');
+    const closeDiscardButton = document.getElementById('close-confirm-discard');
     const beginCloseCleanup = () => {
         if (!closeCleanupPromise) {
             closeCleanupPromise = forceStopAllWork().finally(() => {
@@ -2037,6 +2034,25 @@ eagle.onPluginCreate(async (plugin) => {
         }
         return closeCleanupPromise;
     };
+
+    const finishCloseAfterCleanup = () => {
+        closeDiscardButton.disabled = true;
+        closeCancelButton.disabled = true;
+        closeMessage.textContent = '正在清理暫存檔並關閉...';
+        beginCloseCleanup().finally(() => {
+            readyToClose = true;
+            window.onbeforeunload = null;
+            closeDialog.close();
+            window.close();
+        });
+    };
+
+    closeCancelButton.addEventListener('click', () => closeDialog.close());
+    closeDiscardButton.addEventListener('click', finishCloseAfterCleanup);
+    closeDialog.addEventListener('cancel', (event) => {
+        event.preventDefault();
+        closeDialog.close();
+    });
 
     // Eagle exposes a plugin-specific exit hook. Keep beforeunload below for
     // the confirmation dialog, but use this hook as an additional cleanup
@@ -2053,19 +2069,20 @@ eagle.onPluginCreate(async (plugin) => {
             && !itemStateStore.hasResults() && activeSavePromises.size === 0
             && activeTempCleanupPromises.size === 0) return; // nothing to clean up
 
-        if (!confirmDiscardPendingResults()) {
-            return (event.returnValue = false);
+        event.preventDefault();
+        event.returnValue = false;
+
+        const pendingCount = itemStateStore.pendingCount();
+        if (pendingCount > 0) {
+            closeMessage.textContent = `尚有 ${pendingCount} 支已完成的輸出尚未儲存。關閉後會刪除這些結果，原始影片不受影響。`;
+            closeDiscardButton.disabled = false;
+            closeCancelButton.disabled = false;
+            if (!closeDialog.open) closeDialog.showModal();
+            return false;
         }
 
-        beginCloseCleanup().finally(() => {
-            readyToClose = true;
-            // Removing the handler is more reliable than depending on a
-            // second beforeunload pass observing readyToClose, especially in
-            // older Eagle/Electron builds.
-            window.onbeforeunload = null;
-            window.close();
-        });
-        return (event.returnValue = false);
+        finishCloseAfterCleanup();
+        return false;
     };
 
     // Independent: one reads the current Eagle selection, the other checks
