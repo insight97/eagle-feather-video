@@ -1744,6 +1744,69 @@ function confirmDiscardPendingResults() {
     );
 }
 
+function setupCompressionEvents() {
+    document.getElementById('install-ffmpeg').addEventListener('click', async () => {
+        document.getElementById('install-ffmpeg').disabled = true;
+        try {
+            await ffmpegClient.install();
+        } finally {
+            document.getElementById('install-ffmpeg').disabled = false;
+            await checkFfmpeg();
+            if (ffmpegReady) await detectAndApplyNvenc();
+        }
+    });
+    document.getElementById('start-selected-button').addEventListener('click', () => {
+        const selectedIds = selectedItemIdsForAction();
+        startBatch(selectedItems.filter((item) => selectedIds.has(item.id)), '選取影片');
+    });
+    document.getElementById('start-button').addEventListener('click', () => startBatch([...selectedItems], '全部影片'));
+    document.getElementById('cancel-button').addEventListener('click', cancelBatch);
+    document.getElementById('cancel-selected-button').addEventListener('click', cancelSelectedCompression);
+    document.getElementById('estimate-size-button').addEventListener('click', () => {
+        if (previewMode === 'sample') {
+            exitSamplePreview();
+            return;
+        }
+        activeEstimatePromise = estimateActiveItemSize().finally(() => { activeEstimatePromise = null; });
+    });
+    document.getElementById('crf-range').addEventListener('input', updateCrfValueLabel);
+    document.querySelectorAll('input[name="size-mode"]').forEach((el) => el.addEventListener('change', updateConditionalFieldVisibility));
+    ['resolution-select', 'audio-select', 'format-select'].forEach((id) => {
+        document.getElementById(id).addEventListener('change', updateConditionalFieldVisibility);
+    });
+}
+
+function setupSelectionEvents() {
+    document.getElementById('item-list').addEventListener('click', (event) => {
+        const li = event.target.closest('li');
+        if (!li) return;
+        const itemId = li.dataset.id;
+        if (event.shiftKey && selectionAnchorId) {
+            selectRange(selectionAnchorId, itemId);
+            selectItem(itemId);
+            updateBatchActionsVisibility();
+        } else if (event.ctrlKey || event.metaKey) {
+            toggleBulkSelection(itemId);
+            selectionAnchorId = itemId;
+            selectItem(itemId);
+            updateBatchActionsVisibility();
+        } else {
+            selectSingle(itemId);
+        }
+    });
+    document.getElementById('select-all-button').addEventListener('click', () => {
+        const allSelected = itemRows.size > 0 && selectedForBulk.size === itemRows.size;
+        selectedForBulk = allSelected ? new Set() : new Set(itemRows.keys());
+        updateBatchActionsVisibility();
+    });
+    document.getElementById('batch-new').addEventListener('click', () => applyBulkAction('new'));
+    document.getElementById('batch-replace').addEventListener('click', () => applyBulkAction('replace'));
+    document.getElementById('batch-discard').addEventListener('click', () => applyBulkAction('discard'));
+    setupMarqueeSelect(document.getElementById('left-panel'), document.getElementById('marquee-select'));
+    setupSelectionHelp();
+    setupKeyboardShortcuts();
+}
+
 eagle.onPluginCreate(async (plugin) => {
     log(`外掛已載入 (${plugin.manifest.name} v${plugin.manifest.version})`);
 
@@ -1766,68 +1829,8 @@ eagle.onPluginCreate(async (plugin) => {
     applyPreviewLayout(localStorage.getItem(STORAGE_KEY_PREVIEW_LAYOUT) || 'column');
     document.getElementById('preview-layout-toggle').addEventListener('click', togglePreviewLayout);
 
-    document.getElementById('install-ffmpeg').addEventListener('click', async () => {
-        document.getElementById('install-ffmpeg').disabled = true;
-        try {
-            await ffmpegClient.install();
-        } finally {
-            document.getElementById('install-ffmpeg').disabled = false;
-            await checkFfmpeg();
-            // Wasn't runnable at startup (that's why this button exists), so
-            // the initial NVENC probe was skipped -- run it now that a
-            // working ffmpeg binary might finally be in place.
-            if (ffmpegReady) await detectAndApplyNvenc();
-        }
-    });
-
-    document.getElementById('start-selected-button').addEventListener('click', () => {
-        const selectedIds = selectedItemIdsForAction();
-        startBatch(selectedItems.filter((item) => selectedIds.has(item.id)), '選取影片');
-    });
-    document.getElementById('start-button').addEventListener('click', () => startBatch([...selectedItems], '全部影片'));
-    document.getElementById('cancel-button').addEventListener('click', cancelBatch);
-    document.getElementById('cancel-selected-button').addEventListener('click', cancelSelectedCompression);
-    document.getElementById('estimate-size-button').addEventListener('click', () => {
-        if (previewMode === 'sample') {
-            exitSamplePreview();
-            return;
-        }
-        activeEstimatePromise = estimateActiveItemSize().finally(() => { activeEstimatePromise = null; });
-    });
-    document.getElementById('crf-range').addEventListener('input', updateCrfValueLabel);
-    document.querySelectorAll('input[name="size-mode"]').forEach((el) => el.addEventListener('change', updateConditionalFieldVisibility));
-    document.getElementById('resolution-select').addEventListener('change', updateConditionalFieldVisibility);
-    document.getElementById('audio-select').addEventListener('change', updateConditionalFieldVisibility);
-    document.getElementById('format-select').addEventListener('change', updateConditionalFieldVisibility);
-
-    document.getElementById('item-list').addEventListener('click', (event) => {
-        const li = event.target.closest('li');
-        if (!li) return;
-        const itemId = li.dataset.id;
-
-        if (event.shiftKey && selectionAnchorId) {
-            selectRange(selectionAnchorId, itemId);
-            selectItem(itemId); // clicked row always becomes the big-preview target too
-            updateBatchActionsVisibility();
-        } else if (event.ctrlKey || event.metaKey) {
-            toggleBulkSelection(itemId);
-            selectionAnchorId = itemId;
-            selectItem(itemId);
-            updateBatchActionsVisibility();
-        } else {
-            selectSingle(itemId);
-        }
-    });
-
-    document.getElementById('select-all-button').addEventListener('click', () => {
-        const allSelected = itemRows.size > 0 && selectedForBulk.size === itemRows.size;
-        selectedForBulk = allSelected ? new Set() : new Set(itemRows.keys());
-        updateBatchActionsVisibility();
-    });
-
-    setupMarqueeSelect(document.getElementById('left-panel'), document.getElementById('marquee-select'));
-    setupSelectionHelp();
-    setupKeyboardShortcuts();
+    setupCompressionEvents();
+    setupSelectionEvents();
 
     document.getElementById('preview-actions').addEventListener('click', (event) => {
         const button = event.target.closest('button');
@@ -1904,10 +1907,6 @@ eagle.onPluginCreate(async (plugin) => {
         invert: true,
         storageKey: STORAGE_KEY_RIGHT_WIDTH,
     });
-
-    document.getElementById('batch-new').addEventListener('click', () => applyBulkAction('new'));
-    document.getElementById('batch-replace').addEventListener('click', () => applyBulkAction('replace'));
-    document.getElementById('batch-discard').addEventListener('click', () => applyBulkAction('discard'));
 
     // Force-stop any running ffmpeg job when the window is closed, instead of
     // leaving it running in the background with no way to see/cancel it, and
