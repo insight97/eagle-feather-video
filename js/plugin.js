@@ -638,6 +638,13 @@ function setVideoTime(video, seconds, tolerance = 0.001) {
     if (Math.abs(video.currentTime - seconds) > tolerance) video.currentTime = seconds;
 }
 
+function restorePreviewTime(video, seconds) {
+    if (!Number.isFinite(seconds) || seconds <= 0) return false;
+    const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : seconds;
+    setVideoTime(video, clamp(seconds, 0, duration));
+    return true;
+}
+
 function primeFirstPreviewFrame(video) {
     const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0.02;
     const firstFrameTime = Math.min(0.01, duration / 2);
@@ -977,11 +984,12 @@ function resetSampleMode() {
 // rather than trying to restore a snapshot of "what it looked like before".
 function exitSamplePreview() {
     if (previewMode !== 'sample') return;
+    const resumeTime = previewVideoOriginal.currentTime;
     resetSampleMode();
-    renderActivePreview();
+    renderActivePreview(resumeTime);
 }
 
-function renderActivePreview() {
+function renderActivePreview(resumeTime = null) {
     // Any other reason to re-render (item switch, a real result arriving,
     // save/discard, etc.) invalidates whatever sample was being compared.
     if (previewMode === 'sample') resetSampleMode();
@@ -1063,7 +1071,9 @@ function renderActivePreview() {
     };
     previewVideoOriginalPrimary.onloadedmetadata = () => {
         if (activeItemId !== requestedItemId) return;
-        primeFirstPreviewFrame(previewVideoOriginalPrimary);
+        if (!restorePreviewTime(previewVideoOriginalPrimary, resumeTime)) {
+            primeFirstPreviewFrame(previewVideoOriginalPrimary);
+        }
     };
     previewVideoOriginalPrimary.onloadeddata = () => {
         if (activeItemId !== requestedItemId) return;
@@ -1088,11 +1098,16 @@ function renderActivePreview() {
     if (result) {
         resultPlaceholder.hidden = true;
         previewVideoResult.hidden = false;
+        previewVideoResult.onloadedmetadata = () => {
+            if (activeItemId !== requestedItemId) return;
+            restorePreviewTime(previewVideoResult, resumeTime);
+        };
         previewVideoResult.src = fileUrlFor(result.path);
         metaResult.textContent = metaLine(result.outMeta);
     } else {
         resultPlaceholder.hidden = false;
         previewVideoResult.hidden = true;
+        previewVideoResult.onloadedmetadata = null;
         previewVideoResult.removeAttribute('src');
         metaResult.textContent = '';
     }

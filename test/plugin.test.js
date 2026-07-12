@@ -43,6 +43,7 @@ function loadPluginLogic() {
         getPreviewZoom: () => ({ ...previewZoom }),
         presentFirstPreviewFrame,
         primeFirstPreviewFrame,
+        restorePreviewTime,
         seekPreviewTo,
         setPreviewTestState: (state) => {
             previewMode = state.mode || 'normal';
@@ -300,6 +301,17 @@ test('preview primes a near-zero seek so Chromium paints the first frame', () =>
     const shortVideo = fakeVideo({ duration: 0.01, currentTime: 0 });
     primeFirstPreviewFrame(shortVideo);
     assert.equal(shortVideo.currentTime, 0.005);
+});
+
+test('preview restores its timeline position after leaving sample comparison', () => {
+    const { restorePreviewTime } = loadPluginLogic();
+    const video = fakeVideo({ duration: 60, currentTime: 0 });
+    assert.equal(restorePreviewTime(video, 34.5), true);
+    assert.equal(video.currentTime, 34.5);
+
+    assert.equal(restorePreviewTime(video, 90), true);
+    assert.equal(video.currentTime, 60);
+    assert.equal(restorePreviewTime(video, null), false);
 });
 
 test('preview briefly plays muted until Chromium presents the first frame', async () => {
