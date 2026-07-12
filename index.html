@@ -125,7 +125,7 @@
 
                 <div class="field" id="hwaccel-field">
                     <label class="checkbox-label"><input type="checkbox" id="hwaccel-checkbox" /> 使用 NVIDIA 顯卡加速 (NVENC)</label>
-                    <p class="hint" id="hwaccel-status">偵測中...</p>
+                    <p class="hint" id="hwaccel-status" aria-live="polite" hidden></p>
                 </div>
 
                 <div class="field">
@@ -147,15 +147,6 @@
                         <option value="720p">720p</option>
                         <option value="480p">480p</option>
                         <option value="custom">自訂（於進階選項設定）</option>
-                    </select>
-                </div>
-
-                <div class="field">
-                    <label for="audio-select">音訊</label>
-                    <select id="audio-select">
-                        <option value="keep">保留原始</option>
-                        <option value="bitrate">降低位元率</option>
-                        <option value="remove">移除</option>
                     </select>
                 </div>
 
@@ -183,20 +174,29 @@
                         </div>
                     </div>
 
+                    <div class="field" id="target-size-field" hidden>
+                        <label for="target-size-input">目標檔案大小 (MB)</label>
+                        <input id="target-size-input" type="number" min="1" step="1" placeholder="例如 20" />
+                    </div>
+
                     <div class="field">
                         <label for="concurrency-input">同時處理影片數量</label>
                         <input id="concurrency-input" type="number" min="1" max="8" step="1" value="1" />
                         <p class="hint">批次選取多支影片時，同時跑幾支壓縮。CPU 軟體編碼常常吃不滿所有核心，拉高這個數字可以更充分利用多核心加速；使用 NVENC 時部分顯卡/驅動限制同時編碼數量，建議維持 1。</p>
                     </div>
 
-                    <div class="field" id="target-size-field" hidden>
-                        <label for="target-size-input">目標檔案大小 (MB)</label>
-                        <input id="target-size-input" type="number" min="1" step="1" placeholder="例如 20" />
-                    </div>
-
                     <div class="field" id="custom-resolution-field" hidden>
                         <label for="custom-height-input">自訂高度 (px，寬度依比例自動計算)</label>
                         <input id="custom-height-input" type="number" min="2" step="2" placeholder="例如 540" />
+                    </div>
+
+                    <div class="field">
+                        <label for="audio-select">音訊</label>
+                        <select id="audio-select">
+                            <option value="keep">保留原始</option>
+                            <option value="bitrate">降低位元率</option>
+                            <option value="remove">移除</option>
+                        </select>
                     </div>
 
                     <div class="field" id="audio-bitrate-field" hidden>
@@ -237,8 +237,6 @@
                     <button id="cancel-selected-button" hidden>取消選取</button>
                     <button id="cancel-button" hidden>全部取消</button>
                 </div>
-
-                <p class="hint">壓縮完成後，可預覽比較並選擇新增、覆蓋或捨棄。</p>
 
                 <details id="log-details">
                     <summary>執行紀錄</summary>

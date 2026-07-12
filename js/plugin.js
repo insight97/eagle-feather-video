@@ -273,18 +273,19 @@ async function checkFfmpeg() {
 async function detectAndApplyNvenc() {
     const checkbox = document.getElementById('hwaccel-checkbox');
     const status = document.getElementById('hwaccel-status');
-    status.textContent = '偵測 NVIDIA 顯卡加速中...';
+    status.hidden = true;
 
     const available = await ffmpegClient.detectNvenc();
     checkbox.disabled = !available;
-    status.textContent = available
-        ? '偵測到可用的 NVENC 硬體編碼'
-        : '未偵測到可用的 NVENC，將使用 CPU 軟體編碼';
+    status.textContent = available ? '✓' : '✕';
+    status.classList.toggle('unavailable', !available);
+    status.title = available ? 'NVENC 可用' : 'NVENC 不可用';
     if (!available) {
         checkbox.checked = false;
         const reason = ffmpegClient.getNvencError();
         if (reason) log(`NVENC 偵測失敗: ${reason}`);
     }
+    status.hidden = !checkbox.checked;
 }
 
 // Shared readiness gate for both compression scopes. Item-specific pending
@@ -345,6 +346,12 @@ function buildItemRow(item) {
     info.append(name, status);
     li.append(thumbnail, info);
     return li;
+}
+
+function previewTitleText(item) {
+    const rating = Math.round(Math.max(0, Math.min(5, Number(item.star) || 0)));
+    const stars = '★'.repeat(rating) + '☆'.repeat(5 - rating);
+    return `${item.name}.${item.ext}${rating > 0 ? ` ｜ ${stars}` : ''}`;
 }
 
 // Appends rows for newly-queued items only -- never rebuilds existing rows,
@@ -875,7 +882,7 @@ function enterSamplePreview() {
     previewMode = 'sample';
 
     const item = selectedItems.find((it) => it.id === activeItemId);
-    document.getElementById('preview-title').textContent = item ? `${item.name}.${item.ext}（試壓片段比對中）` : '';
+    document.getElementById('preview-title').textContent = item ? `${previewTitleText(item)}（試壓片段比對中）` : '';
     updateSampleButtonState();
     document.getElementById('preview-actions').hidden = true;
     document.getElementById('preview-compare').hidden = true;
@@ -977,7 +984,7 @@ function renderActivePreview(resumeTime = null, preserveZoom = false) {
     setPreviewActionsDisabled(activeSavePromises.has(item.id));
     document.getElementById('preview-tag-result').textContent = '壓縮後'; // undo enterSamplePreview()'s relabel, if any
 
-    title.textContent = `${item.name}.${item.ext}`;
+    title.textContent = previewTitleText(item);
     previewController.durationSec = 0;
     document.getElementById('preview-seek').value = '0';
     document.getElementById('preview-time').textContent = '0:00 / 0:00';
@@ -1745,6 +1752,9 @@ function confirmDiscardPendingResults() {
 }
 
 function setupCompressionEvents() {
+    document.getElementById('hwaccel-checkbox').addEventListener('change', (event) => {
+        document.getElementById('hwaccel-status').hidden = !event.currentTarget.checked;
+    });
     document.getElementById('install-ffmpeg').addEventListener('click', async () => {
         document.getElementById('install-ffmpeg').disabled = true;
         try {
