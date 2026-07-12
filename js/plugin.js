@@ -471,7 +471,7 @@ function togglePreviewLayout() {
 // ---- zoom / pan (one shared state, applied identically to both panes) ----
 
 const PREVIEW_ZOOM_MIN = 1;
-const PREVIEW_ZOOM_MAX = 10;
+const PREVIEW_ZOOM_MAX = 12;
 const PREVIEW_ZOOM_FACTOR = 1.35; // multiplicative step per wheel tick
 const PREVIEW_KEYBOARD_PAN_STEP = 120;
 
@@ -966,7 +966,7 @@ function enterSamplePreview() {
     previewResultAvailable = true;
     updatePreviewAudioSource(currentSample.hasAudio);
 
-    resetPreviewZoom();
+    applyPreviewZoom();
     pausePreviewPlayback();
     seekPreviewTo(currentSample.start);
     prepareOriginalLoopBuffer();
@@ -986,10 +986,10 @@ function exitSamplePreview() {
     if (previewMode !== 'sample') return;
     const resumeTime = previewVideoOriginal.currentTime;
     resetSampleMode();
-    renderActivePreview(resumeTime);
+    renderActivePreview(resumeTime, true);
 }
 
-function renderActivePreview(resumeTime = null) {
+function renderActivePreview(resumeTime = null, preserveZoom = false) {
     // Any other reason to re-render (item switch, a real result arriving,
     // save/discard, etc.) invalidates whatever sample was being compared.
     if (previewMode === 'sample') resetSampleMode();
@@ -1007,7 +1007,8 @@ function renderActivePreview(resumeTime = null) {
     const metaResult = document.getElementById('preview-meta-result');
 
     activateOriginalPreviewVideo(previewVideoOriginalPrimary);
-    resetPreviewZoom();
+    if (preserveZoom) applyPreviewZoom();
+    else resetPreviewZoom();
     pausePreviewPlayback();
 
     const item = selectedItems.find((it) => it.id === activeItemId);

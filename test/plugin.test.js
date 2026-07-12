@@ -399,6 +399,9 @@ test('preview zoom preserves a dragged focal point and recenters at minimum', ()
     assert.equal(zoom.scale, 3);
     assert.equal(zoom.tx, 150);
     assert.equal(zoom.ty, -75);
+    zoomPreviewBy(10);
+    zoom = getPreviewZoom();
+    assert.equal(zoom.scale, 12);
     zoomPreviewBy(0.01);
     zoom = getPreviewZoom();
     assert.equal(zoom.scale, 1);
