@@ -21,6 +21,7 @@ function loadPluginLogic() {
         EagleSaveService: class {},
         FFmpegClient: class {},
         ItemStateStore: class {},
+        require,
         clearTimeout,
         console,
         eagle: {
@@ -43,6 +44,10 @@ function loadPluginLogic() {
         activePreviewPair,
         currentPreviewWindow,
         getPreviewPairs: () => previewPairs,
+        getSampleLoopState: () => ({ activePreviewPairIndex, preparedSamplePair }),
+        invalidateSamplePreparation: () => { sampleLoopGeneration++; },
+        loopSamplePreview,
+        prepareSampleLoopPair,
         getPreviewZoom: () => ({ ...previewZoom }),
         presentFirstPreviewFrame,
         primeFirstPreviewFrame,
@@ -72,6 +77,7 @@ function loadPluginLogic() {
         zoomPreviewBy,
         shouldLoopSampleResult,
         shouldUseSampleLoopBuffer,
+        takePreparedSamplePair,
     };`, context);
     return { context, ...context.__testExports };
 }
@@ -303,6 +309,63 @@ function fakeVideo(overrides = {}) {
     };
 }
 
+class FakeMediaVideo extends EventTarget {
+    HAVE_NOTHING = 0;
+    HAVE_FUTURE_DATA = 3;
+    readyState = 3;
+    seeking = false;
+    paused = true;
+    ended = false;
+    currentTime = 0;
+    duration = 60;
+    muted = false;
+    playbackRate = 1;
+    volume = 1;
+    hidden = false;
+    style = {};
+    playCalls = 0;
+    pauseCalls = 0;
+    loadCalls = 0;
+
+    constructor(overrides = {}) {
+        super();
+        Object.assign(this, overrides);
+    }
+
+    set src(value) {
+        this._src = value;
+        this.currentSrc = value;
+    }
+
+    get src() { return this._src || ''; }
+
+    play() {
+        this.playCalls++;
+        this.paused = false;
+        return Promise.resolve();
+    }
+
+    pause() {
+        this.pauseCalls++;
+        this.paused = true;
+    }
+
+    load() { this.loadCalls++; }
+
+    removeAttribute(name) {
+        if (name === 'src') {
+            this._src = '';
+            this.currentSrc = '';
+        }
+    }
+
+    becomeReady() {
+        this.readyState = this.HAVE_FUTURE_DATA;
+        this.seeking = false;
+        this.dispatchEvent(new Event('canplay'));
+    }
+}
+
 test('preview timeline switches between full video and sample windows', () => {
     const { currentPreviewWindow, setPreviewTestState } = loadPluginLogic();
     const primary = fakeVideo({ duration: 120 });
@@ -451,6 +514,139 @@ test('preview pairs switch original and result buffers atomically', () => {
     assert.equal(result.hidden, true);
     assert.equal(buffer.hidden, false);
     assert.equal(resultBuffer.hidden, false);
+});
+
+test('sample preparation supports consecutive A-B-A pair swaps', async () => {
+    const {
+        activatePreviewPair,
+        getPreviewPairs,
+        getSampleLoopState,
+        prepareSampleLoopPair,
+        setPreviewTestState,
+        takePreparedSamplePair,
+    } = loadPluginLogic();
+    const primary = new FakeMediaVideo({ currentSrc: 'file:///original.mp4', _src: 'file:///original.mp4' });
+    const buffer = new FakeMediaVideo();
+    const result = new FakeMediaVideo({ currentSrc: 'file:///sample.mp4', _src: 'file:///sample.mp4' });
+    const resultBuffer = new FakeMediaVideo();
+    const sample = { path: '/tmp/sample.mp4', start: 30, duration: 6, sourceExt: 'mp4' };
+    setPreviewTestState({ mode: 'sample', sample, resultAvailable: true, primary, buffer, result, resultBuffer });
+
+    assert.equal(await prepareSampleLoopPair(), true);
+    const pairB = takePreparedSamplePair();
+    assert.equal(pairB, getPreviewPairs()[1]);
+    activatePreviewPair(pairB);
+    assert.equal(getSampleLoopState().activePreviewPairIndex, 1);
+
+    assert.equal(await prepareSampleLoopPair(), true);
+    const pairA = takePreparedSamplePair();
+    assert.equal(pairA, getPreviewPairs()[0]);
+    activatePreviewPair(pairA);
+    assert.equal(getSampleLoopState().activePreviewPairIndex, 0);
+});
+
+test('stale sample preparation cannot publish a prepared pair', async () => {
+    const {
+        getSampleLoopState,
+        invalidateSamplePreparation,
+        prepareSampleLoopPair,
+        setPreviewTestState,
+        takePreparedSamplePair,
+    } = loadPluginLogic();
+    const primary = new FakeMediaVideo({ currentSrc: 'file:///original.mp4', _src: 'file:///original.mp4' });
+    const buffer = new FakeMediaVideo({ readyState: 0 });
+    const result = new FakeMediaVideo();
+    const resultBuffer = new FakeMediaVideo({ readyState: 0 });
+    setPreviewTestState({
+        mode: 'sample',
+        sample: { path: '/tmp/sample.mp4', start: 30, duration: 6, sourceExt: 'mp4' },
+        resultAvailable: true,
+        primary,
+        buffer,
+        result,
+        resultBuffer,
+    });
+
+    const pending = prepareSampleLoopPair();
+    invalidateSamplePreparation();
+    buffer.becomeReady();
+    resultBuffer.becomeReady();
+    assert.equal(await pending, false);
+    assert.equal(getSampleLoopState().preparedSamplePair, null);
+    assert.equal(takePreparedSamplePair(), null);
+});
+
+test('sample loop fallback seeks in place and preserves playback', async () => {
+    const {
+        context,
+        getSampleLoopState,
+        loopSamplePreview,
+        setPreviewTestState,
+    } = loadPluginLogic();
+    const playButton = { dataset: {}, setAttribute() {}, title: '' };
+    context.document = { getElementById: () => playButton };
+
+    const primary = new FakeMediaVideo({
+        paused: false,
+        currentTime: 36,
+        currentSrc: 'file:///original.mp4',
+        _src: 'file:///original.mp4',
+    });
+    const buffer = new FakeMediaVideo();
+    const result = new FakeMediaVideo({ currentTime: 6, currentSrc: 'file:///sample.mp4', _src: 'file:///sample.mp4' });
+    const resultBuffer = new FakeMediaVideo();
+    setPreviewTestState({
+        mode: 'sample',
+        sample: { path: '/tmp/sample.mp4', start: 30, duration: 6, sourceExt: 'webm' },
+        resultAvailable: true,
+        primary,
+        buffer,
+        result,
+        resultBuffer,
+    });
+    // WebM deliberately exercises the in-place fallback without background double-loading.
+    await loopSamplePreview();
+    assert.equal(getSampleLoopState().activePreviewPairIndex, 0);
+    assert.equal(primary.currentTime, 30);
+    assert.equal(result.currentTime, 0);
+    assert.equal(primary.paused, false);
+    assert.equal(result.paused, false);
+});
+
+test('sample loop activates a prepared pair and resumes both videos', async () => {
+    const {
+        context,
+        getSampleLoopState,
+        loopSamplePreview,
+        prepareSampleLoopPair,
+        setPreviewTestState,
+    } = loadPluginLogic();
+    context.document = { getElementById: () => ({ dataset: {}, setAttribute() {}, title: '' }) };
+    const primary = new FakeMediaVideo({ currentSrc: 'file:///original.mp4', _src: 'file:///original.mp4' });
+    const buffer = new FakeMediaVideo();
+    const result = new FakeMediaVideo({ currentSrc: 'file:///sample.mp4', _src: 'file:///sample.mp4' });
+    const resultBuffer = new FakeMediaVideo();
+    setPreviewTestState({
+        mode: 'sample',
+        sample: { path: '/tmp/sample.mp4', start: 30, duration: 6, sourceExt: 'mp4' },
+        resultAvailable: true,
+        primary,
+        buffer,
+        result,
+        resultBuffer,
+    });
+    assert.equal(await prepareSampleLoopPair(), true);
+    primary.currentTime = 36;
+    primary.paused = false;
+    result.currentTime = 6;
+    result.paused = false;
+
+    await loopSamplePreview();
+    assert.equal(getSampleLoopState().activePreviewPairIndex, 1);
+    assert.equal(buffer.currentTime, 30);
+    assert.equal(resultBuffer.currentTime, 0);
+    assert.equal(buffer.paused, false);
+    assert.equal(resultBuffer.paused, false);
 });
 
 test('preview drift correction ignores tiny drift and clamps gentle catch-up', () => {
