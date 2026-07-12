@@ -1,6 +1,8 @@
 const TEMP_FILE_PREFIX = 'eagle-compress-';
 const DEFAULT_DELETE_ATTEMPTS = 8;
 const DEFAULT_RETRY_DELAY_MS = 250;
+const DEFAULT_CLEANUP_CONCURRENCY = 6;
+const RETRYABLE_DELETE_CODES = new Set(['EBUSY', 'EPERM', 'EACCES', 'EMFILE', 'ENFILE']);
 
 function delay(milliseconds) {
     return new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -12,21 +14,23 @@ function delay(milliseconds) {
 async function deleteFileWithRetry(filePath, {
     attempts = DEFAULT_DELETE_ATTEMPTS,
     retryDelayMs = DEFAULT_RETRY_DELAY_MS,
+    unlink = (path) => require('fs').promises.unlink(path),
+    wait = delay,
 } = {}) {
     if (!filePath) return { deleted: false, skipped: true };
 
-    const fs = require('fs').promises;
     const maxAttempts = Math.max(1, Number(attempts) || DEFAULT_DELETE_ATTEMPTS);
     let lastError = null;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         try {
-            await fs.unlink(filePath);
+            await unlink(filePath);
             return { deleted: true };
         } catch (err) {
             if (err.code === 'ENOENT') return { deleted: true };
             lastError = err;
-            if (attempt < maxAttempts) await delay(retryDelayMs * attempt);
+            if (!RETRYABLE_DELETE_CODES.has(err.code)) break;
+            if (attempt < maxAttempts) await wait(retryDelayMs * attempt);
         }
     }
 
@@ -42,6 +46,8 @@ async function cleanupOrphanedTempFiles({
     prefix = TEMP_FILE_PREFIX,
     olderThanMs = 24 * 60 * 60 * 1000,
     now = Date.now(),
+    concurrency = DEFAULT_CLEANUP_CONCURRENCY,
+    deleteFile = deleteFileWithRetry,
 } = {}) {
     const fs = require('fs').promises;
     const path = require('path');
@@ -66,9 +72,20 @@ async function cleanupOrphanedTempFiles({
         }
     }
 
-    const results = await Promise.all(candidates.map(async (candidate) => {
-        if (typeof candidate === 'object') return { path: candidate.path, deleted: false, error: candidate.error };
-        return { path: candidate, ...await deleteFileWithRetry(candidate) };
+    const results = new Array(candidates.length);
+    let nextIndex = 0;
+    const workerCount = Math.min(
+        candidates.length,
+        Math.max(1, Math.floor(Number(concurrency) || DEFAULT_CLEANUP_CONCURRENCY)),
+    );
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+        while (nextIndex < candidates.length) {
+            const index = nextIndex++;
+            const candidate = candidates[index];
+            results[index] = typeof candidate === 'object'
+                ? { path: candidate.path, deleted: false, error: candidate.error }
+                : { path: candidate, ...await deleteFile(candidate) };
+        }
     }));
     const failed = results.filter((result) => !result.deleted && !result.skipped);
 

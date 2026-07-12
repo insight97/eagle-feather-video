@@ -7,6 +7,7 @@ const TEMP_ORPHAN_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const ffmpegClient = new FFmpegClient();
 const eagleSaveService = new EagleSaveService(eagle);
 const itemStateStore = new ItemStateStore();
+const activeTempCleanupPromises = new Set();
 
 let ffmpegReady = false;
 let selectedItems = [];
@@ -52,10 +53,26 @@ function clamp(value, min, max) {
     return Math.min(max, Math.max(min, value));
 }
 
+function trackTempCleanup(promise) {
+    const tracked = Promise.resolve(promise).catch((error) => ({ deleted: false, error }));
+    activeTempCleanupPromises.add(tracked);
+    tracked.then(
+        () => activeTempCleanupPromises.delete(tracked),
+        () => activeTempCleanupPromises.delete(tracked),
+    );
+    return tracked;
+}
+
+async function waitForActiveTempCleanup() {
+    while (activeTempCleanupPromises.size > 0) {
+        await Promise.all(Array.from(activeTempCleanupPromises));
+    }
+}
+
 function deleteTempFile(path) {
     const deleter = globalThis.TempFileUtils?.deleteFileWithRetry;
     return typeof deleter === 'function'
-        ? deleter(path)
+        ? trackTempCleanup(deleter(path))
         : Promise.resolve({ deleted: false, skipped: true });
 }
 
@@ -63,17 +80,19 @@ async function cleanupOrphanedTempFilesAtStartup() {
     const cleaner = globalThis.TempFileUtils?.cleanupOrphanedTempFiles;
     if (typeof cleaner !== 'function') return null;
 
-    try {
-        const result = await cleaner({ olderThanMs: TEMP_ORPHAN_MAX_AGE_MS });
-        if (result.deleted > 0) log(`啟動時清理 ${result.deleted} 個舊暫存檔`);
-        if (result.failed.length > 0) {
-            log(`有 ${result.failed.length} 個舊暫存檔無法清理，將稍後重試`);
+    return trackTempCleanup((async () => {
+        try {
+            const result = await cleaner({ olderThanMs: TEMP_ORPHAN_MAX_AGE_MS });
+            if (result.deleted > 0) log(`啟動時清理 ${result.deleted} 個舊暫存檔`);
+            if (result.failed.length > 0) {
+                log(`有 ${result.failed.length} 個舊暫存檔無法清理，將稍後重試`);
+            }
+            return result;
+        } catch (err) {
+            log(`舊暫存檔清理失敗: ${err.message}`);
+            return null;
         }
-        return result;
-    } catch (err) {
-        log(`舊暫存檔清理失敗: ${err.message}`);
-        return null;
-    }
+    })());
 }
 
 function getItemRow(itemId) {
@@ -1778,6 +1797,7 @@ async function forceStopAllWork() {
     releasePreviewMediaSources();
     await clearAllTempPreviews();
     await discardCurrentSample();
+    await waitForActiveTempCleanup();
 }
 
 function confirmDiscardPendingResults() {
@@ -1982,7 +2002,8 @@ eagle.onPluginCreate(async (plugin) => {
     window.onbeforeunload = (event) => {
         if (readyToClose) return; // second pass, after cleanup: let it close
         if (!compressionScheduler.active && !currentEstimateAbortController && !currentSample
-            && !itemStateStore.hasResults() && activeSavePromises.size === 0) return; // nothing to clean up
+            && !itemStateStore.hasResults() && activeSavePromises.size === 0
+            && activeTempCleanupPromises.size === 0) return; // nothing to clean up
 
         if (!confirmDiscardPendingResults()) {
             return (event.returnValue = false);

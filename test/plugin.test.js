@@ -96,7 +96,7 @@ test('preview controller starts one sync loop and cancels its pending frame', ()
     assert.equal(controller.syncFrameId, null);
 });
 
-function loadPluginLogic() {
+function loadPluginLogic({ tempFileUtils } = {}) {
     const context = {
         AbortController,
         EventTarget,
@@ -115,7 +115,7 @@ function loadPluginLogic() {
             onPluginBeforeExit() {},
         },
         setTimeout,
-        TempFileUtils: { cleanupOrphanedTempFiles, deleteFileWithRetry },
+        TempFileUtils: tempFileUtils || { cleanupOrphanedTempFiles, deleteFileWithRetry },
         applyTagRules,
         calculateSizeChange,
         formatBytes,
@@ -129,6 +129,8 @@ function loadPluginLogic() {
         activatePreviewPair,
         activePreviewPair,
         currentPreviewWindow,
+        deleteTempFile,
+        getActiveTempCleanupCount: () => activeTempCleanupPromises.size,
         getPreviewPairs: () => previewController.pairs,
         getSampleLoopState: () => ({
             activePreviewPairIndex: previewController.activePairIndex,
@@ -162,6 +164,7 @@ function loadPluginLogic() {
         },
         updatePreviewAudioSource,
         waitAtMost,
+        waitForActiveTempCleanup,
         waitForPreviewVideoReady,
         zoomPreviewBy,
         shouldLoopSampleResult,
@@ -401,6 +404,55 @@ test('temporary file deletion is awaitable and idempotent', async () => {
     }
 });
 
+test('temporary file deletion retries only transient filesystem errors', async () => {
+    let transientCalls = 0;
+    const waits = [];
+    const transientResult = await deleteFileWithRetry('/tmp/transient.mp4', {
+        attempts: 5,
+        retryDelayMs: 10,
+        unlink: async () => {
+            transientCalls++;
+            if (transientCalls < 3) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+        },
+        wait: async (milliseconds) => { waits.push(milliseconds); },
+    });
+    assert.equal(transientResult.deleted, true);
+    assert.equal(transientCalls, 3);
+    assert.deepEqual(waits, [10, 20]);
+
+    let permanentCalls = 0;
+    const permanentResult = await deleteFileWithRetry('/tmp/permanent.mp4', {
+        attempts: 5,
+        unlink: async () => {
+            permanentCalls++;
+            throw Object.assign(new Error('invalid'), { code: 'EINVAL' });
+        },
+        wait: async () => { throw new Error('must not retry'); },
+    });
+    assert.equal(permanentResult.deleted, false);
+    assert.equal(permanentCalls, 1);
+});
+
+test('shutdown waiting includes deletions already running in the background', async () => {
+    const gate = deferred();
+    const logic = loadPluginLogic({
+        tempFileUtils: {
+            cleanupOrphanedTempFiles,
+            deleteFileWithRetry: () => gate.promise,
+        },
+    });
+    const deletion = logic.deleteTempFile('/tmp/pending-delete.mp4');
+    assert.equal(logic.getActiveTempCleanupCount(), 1);
+
+    let finished = false;
+    const waiting = logic.waitForActiveTempCleanup().then(() => { finished = true; });
+    await Promise.resolve();
+    assert.equal(finished, false);
+    gate.resolve({ deleted: true });
+    await Promise.all([deletion, waiting]);
+    assert.equal(logic.getActiveTempCleanupCount(), 0);
+});
+
 test('startup cleanup removes only stale owned temp files', async () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eagle-compress-test-'));
     const now = Date.now();
@@ -424,6 +476,39 @@ test('startup cleanup removes only stale owned temp files', async () => {
         assert.equal(fs.existsSync(stalePath), false);
         assert.equal(fs.existsSync(freshPath), true);
         assert.equal(fs.existsSync(unrelatedPath), true);
+    } finally {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+});
+
+test('startup cleanup bounds concurrent deletions', async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eagle-compress-test-'));
+    const now = Date.now();
+    for (let index = 0; index < 7; index++) {
+        const filePath = path.join(tempDir, `eagle-compress-old-${index}.mp4`);
+        fs.writeFileSync(filePath, 'stale');
+        fs.utimesSync(filePath, new Date(now - 120_000), new Date(now - 120_000));
+    }
+
+    let active = 0;
+    let maxActive = 0;
+    try {
+        const result = await cleanupOrphanedTempFiles({
+            tempDir,
+            olderThanMs: 60_000,
+            now,
+            concurrency: 2,
+            deleteFile: async (filePath) => {
+                active++;
+                maxActive = Math.max(maxActive, active);
+                await new Promise((resolve) => setTimeout(resolve, 2));
+                await fs.promises.unlink(filePath);
+                active--;
+                return { deleted: true };
+            },
+        });
+        assert.equal(result.deleted, 7);
+        assert.equal(maxActive, 2);
     } finally {
         fs.rmSync(tempDir, { recursive: true, force: true });
     }
