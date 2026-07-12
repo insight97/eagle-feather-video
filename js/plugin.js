@@ -19,11 +19,9 @@ let itemRows = new Map(); // itemId -> <li> element, grown via appendItemRows() 
 let selectedForBulk = new Set(); // itemIds selected via click/ctrl+click/shift+click
 let selectionAnchorId = null; // last non-shift click, range base for shift+click
 let activeItemId = null;
-let previewPairs = []; // [{ original, result }, { original, result }], active and preloaded sample-loop pair
-let activePreviewPairIndex = 0;
+const previewController = new PreviewController();
 let previewVideoOriginal = null;
 let previewVideoResult = null;
-let previewZoom = { scale: 1, tx: 0, ty: 0 }; // shared by both panes -- one zoom/pan state, not per-video
 let previewSeeking = false; // true while the user is dragging the shared seek bar, so timeupdate doesn't fight the drag
 let previewMode = 'normal'; // 'normal' | 'sample' -- see enterSamplePreview()/exitSamplePreview()
 let currentSample = null; // sample path/timeline/audio plus source format used by the loop strategy
@@ -416,7 +414,6 @@ function probeOriginal(item) {
 // ---- middle panel: synced dual video preview (original + result) ----
 
 let previewResultAvailable = false; // whether the currently active item has a compressed result to show/sync
-let previewDurationSec = 0; // ffprobe fallback when Chromium reports 0/Infinity (common while WebM metadata loads)
 
 function selectItem(itemId) {
     activeItemId = itemId;
@@ -482,38 +479,27 @@ function togglePreviewLayout() {
 
 // ---- zoom / pan (one shared state, applied identically to both panes) ----
 
-const PREVIEW_ZOOM_MIN = 1;
-const PREVIEW_ZOOM_MAX = 12;
 const PREVIEW_ZOOM_FACTOR = 1.35; // multiplicative step per wheel tick
 const PREVIEW_KEYBOARD_PAN_STEP = 120;
 
 function applyPreviewZoom() {
-    const transform = `translate(${previewZoom.tx}px, ${previewZoom.ty}px) scale(${previewZoom.scale})`;
+    const { scale, tx, ty } = previewController.zoom;
+    const transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
     allPreviewVideos().forEach((video) => { video.style.transform = transform; });
 }
 
 function resetPreviewZoom() {
-    previewZoom = { scale: 1, tx: 0, ty: 0 };
+    previewController.resetZoom();
     applyPreviewZoom();
 }
 
 function zoomPreviewBy(factor) {
-    const previousScale = previewZoom.scale;
-    const nextScale = clamp(previousScale * factor, PREVIEW_ZOOM_MIN, PREVIEW_ZOOM_MAX);
-    if (nextScale === PREVIEW_ZOOM_MIN) {
-        previewZoom.tx = 0;
-        previewZoom.ty = 0;
-    } else {
-        const panRatio = nextScale / previousScale;
-        previewZoom.tx *= panRatio;
-        previewZoom.ty *= panRatio;
-    }
-    previewZoom.scale = nextScale;
+    previewController.zoomBy(factor);
     applyPreviewZoom();
 }
 
 function panPreviewVertically(deltaY) {
-    previewZoom.ty += deltaY;
+    previewController.panBy(0, deltaY);
     applyPreviewZoom();
 }
 
@@ -535,13 +521,13 @@ function setupPreviewDrag(viewport) {
         onStart: (event) => {
             startX = event.clientX;
             startY = event.clientY;
-            originTx = previewZoom.tx;
-            originTy = previewZoom.ty;
+            originTx = previewController.zoom.tx;
+            originTy = previewController.zoom.ty;
             viewport.classList.add('dragging');
         },
         onMove: (event) => {
-            previewZoom.tx = originTx + (event.clientX - startX);
-            previewZoom.ty = originTy + (event.clientY - startY);
+            previewController.zoom.tx = originTx + (event.clientX - startX);
+            previewController.zoom.ty = originTy + (event.clientY - startY);
             applyPreviewZoom();
         },
         onEnd: () => viewport.classList.remove('dragging'),
@@ -653,11 +639,11 @@ function presentedVideoTime(video) {
 }
 
 function originalPreviewVideos() {
-    return previewPairs.map((pair) => pair.original).filter(Boolean);
+    return previewController.pairs.map((pair) => pair.original).filter(Boolean);
 }
 
 function resultPreviewVideos() {
-    return previewPairs.map((pair) => pair.result).filter(Boolean);
+    return previewController.pairs.map((pair) => pair.result).filter(Boolean);
 }
 
 function allPreviewVideos() {
@@ -665,17 +651,15 @@ function allPreviewVideos() {
 }
 
 function activePreviewPair() {
-    return previewPairs[activePreviewPairIndex];
+    return previewController.activePair();
 }
 
 function inactivePreviewPair() {
-    return previewPairs[activePreviewPairIndex === 0 ? 1 : 0];
+    return previewController.inactivePair();
 }
 
 function activatePreviewPair(pair) {
-    const pairIndex = previewPairs.indexOf(pair);
-    if (pairIndex === -1) throw new Error('未知的預覽影片組');
-    activePreviewPairIndex = pairIndex;
+    if (!previewController.activatePair(pair)) throw new Error('未知的預覽影片組');
     previewVideoOriginal = pair.original;
     previewVideoResult = pair.result;
     originalPreviewVideos().forEach((video) => { video.hidden = video !== pair.original; });
@@ -684,7 +668,7 @@ function activatePreviewPair(pair) {
 }
 
 function activateOriginalPreviewVideo(video) {
-    const pair = previewPairs.find((candidate) => candidate.original === video);
+    const pair = previewController.pairs.find((candidate) => candidate.original === video);
     if (pair) activatePreviewPair(pair);
 }
 
@@ -859,14 +843,8 @@ function togglePreviewPlayPause() {
 // video's timeline -- the whole thing in normal mode, or just the sampled
 // slice while comparing a size-estimate sample (see enterSamplePreview()).
 function currentPreviewWindow() {
-    if (previewMode === 'sample' && currentSample) {
-        return { start: currentSample.start, duration: currentSample.duration };
-    }
     const mediaDuration = previewVideoOriginal.duration;
-    return {
-        start: 0,
-        duration: Number.isFinite(mediaDuration) && mediaDuration > 0 ? mediaDuration : previewDurationSec,
-    };
+    return previewController.currentWindow({ mode: previewMode, sample: currentSample, mediaDuration });
 }
 
 function seekPreviewTo(seconds) {
@@ -882,8 +860,7 @@ function seekPreviewTo(seconds) {
 }
 
 function previewDriftPlaybackRate(drift) {
-    if (Math.abs(drift) < 0.03) return 1;
-    return clamp(1 + drift * 0.2, 0.95, 1.05);
+    return previewController.playbackRateForDrift(drift);
 }
 
 async function resyncPreviewPair(originalTime, resultTime) {
@@ -1105,8 +1082,8 @@ function renderActivePreview(resumeTime = null, preserveZoom = false) {
     const metaOriginal = document.getElementById('preview-meta-original');
     const metaResult = document.getElementById('preview-meta-result');
 
-    const primaryPair = previewPairs[0];
-    const bufferPair = previewPairs[1];
+    const primaryPair = previewController.pairs[0];
+    const bufferPair = previewController.pairs[1];
     activatePreviewPair(primaryPair);
     if (preserveZoom) applyPreviewZoom();
     else resetPreviewZoom();
@@ -1114,7 +1091,7 @@ function renderActivePreview(resumeTime = null, preserveZoom = false) {
 
     const item = selectedItems.find((it) => it.id === activeItemId);
     if (!item) {
-        previewDurationSec = 0;
+        previewController.durationSec = 0;
         document.getElementById('estimate-size-result').textContent = '';
         document.getElementById('estimate-size-result').classList.remove('larger');
         title.textContent = '選擇左側影片以預覽';
@@ -1152,7 +1129,7 @@ function renderActivePreview(resumeTime = null, preserveZoom = false) {
     document.getElementById('preview-tag-result').textContent = '壓縮後'; // undo enterSamplePreview()'s relabel, if any
 
     title.textContent = `${item.name}.${item.ext}`;
-    previewDurationSec = 0;
+    previewController.durationSec = 0;
     document.getElementById('preview-seek').value = '0';
     document.getElementById('preview-time').textContent = '0:00 / 0:00';
     updatePreviewPlayPauseIcon();
@@ -1186,7 +1163,7 @@ function renderActivePreview(resumeTime = null, preserveZoom = false) {
     metaOriginal.textContent = '讀取中...';
     probeOriginal(item).then((srcMeta) => {
         if (activeItemId !== requestedItemId) return; // selection moved on before this resolved
-        previewDurationSec = srcMeta.durationSec || 0;
+        previewController.durationSec = srcMeta.durationSec || 0;
         metaOriginal.textContent = metaLine({ ...srcMeta, sizeBytes: item.size });
         handlePreviewTimeUpdate();
     }).catch(() => {
@@ -1921,7 +1898,7 @@ function confirmDiscardPendingResults() {
 eagle.onPluginCreate(async (plugin) => {
     log(`外掛已載入 (${plugin.manifest.name} v${plugin.manifest.version})`);
 
-    previewPairs = [
+    previewController.setPairs([
         {
             original: document.getElementById('preview-video-original'),
             result: document.getElementById('preview-video-result'),
@@ -1930,8 +1907,8 @@ eagle.onPluginCreate(async (plugin) => {
             original: document.getElementById('preview-video-original-buffer'),
             result: document.getElementById('preview-video-result-buffer'),
         },
-    ];
-    activatePreviewPair(previewPairs[0]);
+    ]);
+    activatePreviewPair(previewController.pairs[0]);
     allPreviewVideos().forEach(trackPresentedVideoFrames);
     restorePanelWidths();
     restoreSettings();

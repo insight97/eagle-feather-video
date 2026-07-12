@@ -6,6 +6,7 @@ const vm = require('node:vm');
 const { EagleSaveService } = require('../js/eagle-save-service');
 const { ItemStateStore } = require('../js/item-state-store');
 const { CompressionScheduler } = require('../js/compression-scheduler');
+const { PreviewController } = require('../js/preview-controller');
 const { durationFromPacketCountData, parseMediaDuration } = require('../js/ffmpeg-client');
 const {
     applyTagRules,
@@ -73,6 +74,7 @@ function loadPluginLogic() {
         EventTarget,
         EagleSaveService: class {},
         CompressionScheduler,
+        PreviewController,
         FFmpegClient: class {},
         ItemStateStore: class {},
         require,
@@ -97,12 +99,12 @@ function loadPluginLogic() {
         activatePreviewPair,
         activePreviewPair,
         currentPreviewWindow,
-        getPreviewPairs: () => previewPairs,
-        getSampleLoopState: () => ({ activePreviewPairIndex, preparedSamplePair }),
+        getPreviewPairs: () => previewController.pairs,
+        getSampleLoopState: () => ({ activePreviewPairIndex: previewController.activePairIndex, preparedSamplePair }),
         invalidateSamplePreparation: () => { sampleLoopGeneration++; },
         loopSamplePreview,
         prepareSampleLoopPair,
-        getPreviewZoom: () => ({ ...previewZoom }),
+        getPreviewZoom: () => ({ ...previewController.zoom }),
         presentFirstPreviewFrame,
         primeFirstPreviewFrame,
         previewDriftPlaybackRate,
@@ -113,17 +115,17 @@ function loadPluginLogic() {
             previewMode = state.mode || 'normal';
             currentSample = state.sample || null;
             previewResultAvailable = !!state.resultAvailable;
-            previewPairs = [
+            previewController.setPairs([
                 { original: state.primary, result: state.result },
                 { original: state.buffer, result: state.resultBuffer || null },
-            ];
+            ]);
             const usesBuffer = state.original && state.original === state.buffer
                 || state.activeResult && state.activeResult === state.resultBuffer;
-            activePreviewPairIndex = usesBuffer ? 1 : 0;
-            previewVideoOriginal = previewPairs[activePreviewPairIndex].original;
-            previewVideoResult = previewPairs[activePreviewPairIndex].result;
-            previewDurationSec = state.durationSec || 0;
-            previewZoom = state.zoom || { scale: 1, tx: 0, ty: 0 };
+            previewController.activePairIndex = usesBuffer ? 1 : 0;
+            previewVideoOriginal = previewController.activePair().original;
+            previewVideoResult = previewController.activePair().result;
+            previewController.durationSec = state.durationSec || 0;
+            previewController.zoom = state.zoom || { scale: 1, tx: 0, ty: 0 };
         },
         updatePreviewAudioSource,
         waitAtMost,
