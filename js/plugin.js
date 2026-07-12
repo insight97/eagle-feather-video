@@ -485,8 +485,7 @@ const PREVIEW_KEYBOARD_PAN_STEP = 120;
 
 function applyPreviewZoom() {
     const transform = `translate(${previewZoom.tx}px, ${previewZoom.ty}px) scale(${previewZoom.scale})`;
-    originalPreviewVideos().forEach((video) => { video.style.transform = transform; });
-    resultPreviewVideos().forEach((video) => { video.style.transform = transform; });
+    [...originalPreviewVideos(), ...resultPreviewVideos()].forEach((video) => { video.style.transform = transform; });
 }
 
 function resetPreviewZoom() {
@@ -786,21 +785,17 @@ function pausePreviewPlayback() {
     cancelPendingVideoReadyWaits('playback');
     cancelPendingVideoReadyWaits('resync');
     cancelPendingFrameWait?.();
-    originalPreviewVideos().forEach((video) => video.pause());
-    resultPreviewVideos().forEach((video) => video.pause());
-    originalPreviewVideos().forEach((video) => { video.playbackRate = 1; });
-    resultPreviewVideos().forEach((video) => { video.playbackRate = 1; });
+    [...originalPreviewVideos(), ...resultPreviewVideos()].forEach((video) => {
+        video.pause();
+        video.playbackRate = 1;
+    });
     updatePreviewPlayPauseIcon();
 }
 
 function releasePreviewMediaSources() {
     pausePreviewPlayback();
     cancelPendingVideoReadyWaits('preparation');
-    originalPreviewVideos().forEach((video) => {
-        video.removeAttribute('src');
-        video.load();
-    });
-    resultPreviewVideos().forEach((video) => {
+    [...originalPreviewVideos(), ...resultPreviewVideos()].forEach((video) => {
         video.removeAttribute('src');
         video.load();
     });
