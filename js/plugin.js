@@ -485,7 +485,7 @@ const PREVIEW_KEYBOARD_PAN_STEP = 120;
 
 function applyPreviewZoom() {
     const transform = `translate(${previewZoom.tx}px, ${previewZoom.ty}px) scale(${previewZoom.scale})`;
-    [...originalPreviewVideos(), ...resultPreviewVideos()].forEach((video) => { video.style.transform = transform; });
+    allPreviewVideos().forEach((video) => { video.style.transform = transform; });
 }
 
 function resetPreviewZoom() {
@@ -656,6 +656,10 @@ function resultPreviewVideos() {
     return previewPairs.map((pair) => pair.result).filter(Boolean);
 }
 
+function allPreviewVideos() {
+    return [...originalPreviewVideos(), ...resultPreviewVideos()];
+}
+
 function activePreviewPair() {
     return previewPairs[activePreviewPairIndex];
 }
@@ -785,7 +789,7 @@ function pausePreviewPlayback() {
     cancelPendingVideoReadyWaits('playback');
     cancelPendingVideoReadyWaits('resync');
     cancelPendingFrameWait?.();
-    [...originalPreviewVideos(), ...resultPreviewVideos()].forEach((video) => {
+    allPreviewVideos().forEach((video) => {
         video.pause();
         video.playbackRate = 1;
     });
@@ -795,7 +799,7 @@ function pausePreviewPlayback() {
 function releasePreviewMediaSources() {
     pausePreviewPlayback();
     cancelPendingVideoReadyWaits('preparation');
-    [...originalPreviewVideos(), ...resultPreviewVideos()].forEach((video) => {
+    allPreviewVideos().forEach((video) => {
         video.removeAttribute('src');
         video.load();
     });
@@ -1290,7 +1294,7 @@ function seekPreviewBy(deltaSeconds) {
 
 function adjustPreviewVolume(delta) {
     const volume = clamp(previewVideoResult.volume + delta, 0, 1);
-    [...originalPreviewVideos(), ...resultPreviewVideos()].forEach((video) => { video.volume = volume; });
+    allPreviewVideos().forEach((video) => { video.volume = volume; });
     document.getElementById('preview-volume').textContent = `音量 ${Math.round(volume * 100)}%`;
 }
 
@@ -2011,7 +2015,7 @@ eagle.onPluginCreate(async (plugin) => {
         },
     ];
     activatePreviewPair(previewPairs[0]);
-    [...originalPreviewVideos(), ...resultPreviewVideos()].forEach(trackPresentedVideoFrames);
+    allPreviewVideos().forEach(trackPresentedVideoFrames);
     restorePanelWidths();
     restoreSettings();
     updateCrfValueLabel();
