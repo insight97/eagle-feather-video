@@ -37,6 +37,11 @@ let ncnnReady = false;
 let ncnnCapabilities = null;
 let ncnnInstalling = false;
 let activeNcnnInstallPromise = null;
+// Compression and AI upscaling typically want different completion tags
+// (e.g. "已壓縮" vs "已放大"), so the remove/add-tag inputs are kept per
+// processing mode instead of one value shared across all three.
+let tagFieldsByMode = {};
+let activeProcessingMode = 'compress';
 let selectedItems = [];
 let currentEstimateAbortController = null;
 let activeEstimatePromise = null;
@@ -1711,8 +1716,25 @@ function readSettingsSnapshot() {
     return settings;
 }
 
+function saveTagFieldsForMode(mode) {
+    tagFieldsByMode[mode] = {
+        removeTags: document.getElementById('remove-tags-input').value,
+        addTags: document.getElementById('add-tags-input').value,
+    };
+}
+
+function loadTagFieldsForMode(mode) {
+    const fields = tagFieldsByMode[mode] || {};
+    document.getElementById('remove-tags-input').value = fields.removeTags || '';
+    document.getElementById('add-tags-input').value = fields.addTags || '';
+    activeProcessingMode = mode;
+}
+
 function persistSettings() {
-    localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(readSettingsSnapshot()));
+    saveTagFieldsForMode(activeProcessingMode);
+    const snapshot = readSettingsSnapshot();
+    snapshot.tagFieldsByMode = tagFieldsByMode;
+    localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(snapshot));
 }
 
 function restoreSettings() {
@@ -1738,6 +1760,15 @@ function restoreSettings() {
     // during startup) forces this back off if NVENC isn't actually usable
     // on this machine/session, regardless of what was saved last time.
     if (saved.hwAccel === 'nvenc') document.getElementById('hwaccel-checkbox').checked = true;
+
+    // Pre-per-mode saves only had one flat removeTags/addTags pair; seed the
+    // restored mode's slot from it so that data isn't silently dropped.
+    tagFieldsByMode[document.getElementById('processing-mode-select').value] = {
+        removeTags: saved.removeTags || '',
+        addTags: saved.addTags || '',
+    };
+    if (saved.tagFieldsByMode) Object.assign(tagFieldsByMode, saved.tagFieldsByMode);
+    loadTagFieldsForMode(document.getElementById('processing-mode-select').value);
 }
 
 function updateConditionalFieldVisibility() {
@@ -2402,6 +2433,8 @@ function setupCompressionEvents() {
     });
     document.getElementById('crf-range').addEventListener('input', updateCrfValueLabel);
     document.getElementById('processing-mode-select').addEventListener('change', () => {
+        saveTagFieldsForMode(activeProcessingMode);
+        loadTagFieldsForMode(document.getElementById('processing-mode-select').value);
         syncUpscaleFactorOptionsForCurrentMode();
         updateConditionalFieldVisibility();
         updateStartButtonState();

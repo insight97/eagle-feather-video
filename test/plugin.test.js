@@ -236,6 +236,9 @@ function loadPluginLogic({ tempFileUtils } = {}) {
             previewController.durationSec = state.durationSec || 0;
             previewController.zoom = state.zoom || { scale: 1, tx: 0, ty: 0 };
         },
+        saveTagFieldsForMode,
+        loadTagFieldsForMode,
+        getTagFieldsByMode: () => tagFieldsByMode,
         updatePreviewAudioSource,
         video2xResizeSettings,
         waitAtMost,
@@ -287,6 +290,43 @@ test('tag rules remove first, then add unique tags in configured order', () => {
 test('tag equality includes order', () => {
     assert.equal(tagsEqual(['a', 'b'], ['a', 'b']), true);
     assert.equal(tagsEqual(['a', 'b'], ['b', 'a']), false);
+});
+
+test('completion tag fields are kept per processing mode instead of shared', () => {
+    const { context, saveTagFieldsForMode, loadTagFieldsForMode, getTagFieldsByMode } = loadPluginLogic();
+    const fields = {
+        'remove-tags-input': { value: '' },
+        'add-tags-input': { value: '' },
+    };
+    context.document = { getElementById: (id) => fields[id] };
+
+    fields['remove-tags-input'].value = '待壓縮';
+    fields['add-tags-input'].value = '已壓縮';
+    saveTagFieldsForMode('compress');
+
+    fields['remove-tags-input'].value = '待放大';
+    fields['add-tags-input'].value = '已放大';
+    saveTagFieldsForMode('video2x');
+
+    loadTagFieldsForMode('compress');
+    assert.equal(fields['remove-tags-input'].value, '待壓縮');
+    assert.equal(fields['add-tags-input'].value, '已壓縮');
+
+    loadTagFieldsForMode('video2x');
+    assert.equal(fields['remove-tags-input'].value, '待放大');
+    assert.equal(fields['add-tags-input'].value, '已放大');
+
+    // A mode with no saved tags yet starts blank, not leaking another mode's.
+    loadTagFieldsForMode('realesrgan-ncnn');
+    assert.equal(fields['remove-tags-input'].value, '');
+    assert.equal(fields['add-tags-input'].value, '');
+
+    // deepEqual can misreport across the vm's separate realm (different
+    // Object prototype), so compare via JSON instead of object identity.
+    assert.equal(JSON.stringify(getTagFieldsByMode()), JSON.stringify({
+        compress: { removeTags: '待壓縮', addTags: '已壓縮' },
+        video2x: { removeTags: '待放大', addTags: '已放大' },
+    }));
 });
 
 test('output item names reflect compression and AI upscaling modes', () => {
