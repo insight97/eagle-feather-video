@@ -20,6 +20,37 @@ function defaultVideo2XPath({ platform = process.platform, env = process.env, pa
     return path.join(env.LOCALAPPDATA, 'Programs', 'video2x', 'video2x.exe');
 }
 
+function parseVideo2XVersion(output) {
+    return String(output).match(/Video2X version\s+([^\s]+)/i)?.[1] || null;
+}
+
+function parseVideo2XDevices(output) {
+    return [...String(output).matchAll(/^\s*(\d+)\.\s+(.+?)\s*$/gm)].map((match) => ({
+        id: Number(match[1]),
+        name: match[2],
+    }));
+}
+
+function detectInstalledRealEsrganModels(fileNames) {
+    const parts = new Map();
+    for (const fileName of fileNames) {
+        const match = String(fileName).match(/^(realesr-animevideov3|realesrgan-plus-anime|realesrgan-plus)-x([234])\.(bin|param)$/);
+        if (!match) continue;
+        const key = `${match[1]}:${match[2]}`;
+        if (!parts.has(key)) parts.set(key, new Set());
+        parts.get(key).add(match[3]);
+    }
+    const models = {};
+    for (const [key, extensions] of parts) {
+        if (!extensions.has('bin') || !extensions.has('param')) continue;
+        const [name, scale] = key.split(':');
+        if (!models[name]) models[name] = [];
+        models[name].push(Number(scale));
+    }
+    for (const scales of Object.values(models)) scales.sort((a, b) => a - b);
+    return models;
+}
+
 function buildVideo2XArgs(settings, { inputPath, outputPath }) {
     const scale = Number(settings.upscaleFactor);
     if (![2, 3, 4].includes(scale)) throw new Error(`Unsupported upscale factor: ${settings.upscaleFactor}`);
@@ -146,6 +177,53 @@ class Video2XClient {
         }
     }
 
+    async probeCapabilities() {
+        if (!await this.isAvailable()) {
+            return { available: false, ready: false, version: null, devices: [], models: {}, errors: ['找不到 Video2X CLI'] };
+        }
+        const errors = [];
+        const [versionResult, devicesResult, modelsResult] = await Promise.allSettled([
+            this._run(['-V']),
+            this._run(['-l']),
+            this._readRealEsrganModelFiles(),
+        ]);
+        const version = versionResult.status === 'fulfilled'
+            ? parseVideo2XVersion(versionResult.value.stdout)
+            : null;
+        const devices = devicesResult.status === 'fulfilled'
+            ? parseVideo2XDevices(devicesResult.value.stdout)
+            : [];
+        const models = modelsResult.status === 'fulfilled'
+            ? detectInstalledRealEsrganModels(modelsResult.value)
+            : {};
+        if (!version) errors.push('無法取得 Video2X 版本');
+        if (!devices.length) errors.push('找不到 Vulkan GPU');
+        if (!models['realesr-animevideov3']?.length) errors.push('找不到 AnimeVideo-v3 模型');
+        return {
+            available: true,
+            ready: errors.length === 0,
+            version,
+            devices,
+            models,
+            errors,
+        };
+    }
+
+    _run(args) {
+        const execFile = require('util').promisify(require('child_process').execFile);
+        return execFile(this.executablePath, args, {
+            cwd: require('path').dirname(this.executablePath),
+            windowsHide: true,
+            timeout: 10000,
+            maxBuffer: 1024 * 1024,
+        });
+    }
+
+    _readRealEsrganModelFiles() {
+        const modelDir = require('path').join(require('path').dirname(this.executablePath), 'models', 'realesrgan');
+        return require('fs').promises.readdir(modelDir);
+    }
+
     upscale({ inputPath, outputPath, settings, onProgress, signal }) {
         if (!this.executablePath) return Promise.reject(new Error('Video2X 僅支援已安裝 CLI 的 Windows 環境'));
         const args = buildVideo2XArgs(settings, { inputPath, outputPath });
@@ -210,10 +288,13 @@ if (typeof module !== 'undefined' && module.exports) {
         Video2XClient,
         buildVideo2XArgs,
         defaultVideo2XPath,
+        detectInstalledRealEsrganModels,
         estimateVideo2XOutputBytes,
         hasCompletedVideo2XOutput,
+        parseVideo2XDevices,
         parseVideo2XProgress,
         parseVideo2XProgressDetails,
+        parseVideo2XVersion,
         terminateVideo2XProcessTree,
     };
 }

@@ -13,10 +13,13 @@ const { durationFromPacketCountData, parseMediaDuration } = require('../js/ffmpe
 const {
     buildVideo2XArgs,
     defaultVideo2XPath,
+    detectInstalledRealEsrganModels,
     estimateVideo2XOutputBytes,
     hasCompletedVideo2XOutput,
     parseVideo2XProgress,
     parseVideo2XProgressDetails,
+    parseVideo2XDevices,
+    parseVideo2XVersion,
     terminateVideo2XProcessTree,
 } = require('../js/video2x-client');
 const {
@@ -246,6 +249,27 @@ test('Video2X path discovery is isolated to the standard Windows install', () =>
         platform: 'win32', env: { LOCALAPPDATA: 'C:/Users/Test/AppData/Local' }, path: fakePath,
     }), 'C:/Users/Test/AppData/Local/Programs/video2x/video2x.exe');
     assert.equal(defaultVideo2XPath({ platform: 'linux', env: {}, path: fakePath }), null);
+});
+
+test('Video2X capability output parses versions, GPUs, and complete model pairs', () => {
+    assert.equal(parseVideo2XVersion('Video2X version 6.4.0\n'), '6.4.0');
+    assert.deepEqual(parseVideo2XDevices([
+        '0. NVIDIA GeForce RTX 3060 Ti',
+        '\tType: Discrete GPU',
+        '1. Intel UHD Graphics',
+        '\tType: Integrated GPU',
+    ].join('\n')), [
+        { id: 0, name: 'NVIDIA GeForce RTX 3060 Ti' },
+        { id: 1, name: 'Intel UHD Graphics' },
+    ]);
+    assert.deepEqual(detectInstalledRealEsrganModels([
+        'realesr-animevideov3-x2.bin', 'realesr-animevideov3-x2.param',
+        'realesr-animevideov3-x3.bin',
+        'realesrgan-plus-x4.bin', 'realesrgan-plus-x4.param',
+    ]), {
+        'realesr-animevideov3': [2],
+        'realesrgan-plus': [4],
+    });
 });
 
 test('Video2X args select AnimeVideo-v3 without changing the FFmpeg builder', () => {

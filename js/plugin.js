@@ -25,6 +25,7 @@ const activeTempCleanupPromises = new Set();
 
 let ffmpegReady = false;
 let video2xReady = false;
+let video2xCapabilities = null;
 let selectedItems = [];
 let currentEstimateAbortController = null;
 let activeEstimatePromise = null;
@@ -338,11 +339,18 @@ async function checkFfmpeg() {
 
 async function checkVideo2X() {
     if (!FEATURES.video2xUpscale || !video2xClient) return;
-    video2xReady = await video2xClient.isAvailable();
     const status = document.getElementById('video2x-status');
-    status.textContent = video2xReady
-        ? '✓ Video2X CLI 已就緒'
-        : '✕ 找不到 %LOCALAPPDATA%\\Programs\\video2x\\video2x.exe';
+    status.textContent = '檢查 Video2X、模型與 Vulkan GPU 中...';
+    video2xCapabilities = await video2xClient.probeCapabilities();
+    video2xReady = video2xCapabilities.ready;
+    if (video2xReady) {
+        const scales = video2xCapabilities.models['realesr-animevideov3'].map((scale) => `${scale}×`).join('/');
+        status.textContent = `✓ Video2X ${video2xCapabilities.version} · ${video2xCapabilities.devices[0].name} · AnimeVideo-v3 ${scales}`;
+        status.title = '';
+    } else {
+        status.textContent = `✕ ${video2xCapabilities.errors.join('；')}`;
+        status.title = '一般 FFmpeg 壓縮仍可使用';
+    }
     status.classList.toggle('unavailable', !video2xReady);
     updateStartButtonState();
 }
