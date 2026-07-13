@@ -174,31 +174,9 @@ function validateVideo2XOutput({ source, output, scale }) {
     return errors;
 }
 
-function terminateVideo2XProcessTree(child, {
-    platform = process.platform,
-    spawn = require('child_process').spawn,
-} = {}) {
-    const fallback = () => {
-        try { child.kill('SIGKILL'); } catch (_) {}
-    };
-    if (platform !== 'win32' || !child.pid) {
-        fallback();
-        return null;
-    }
-    try {
-        const killer = spawn('taskkill.exe', ['/pid', String(child.pid), '/t', '/f'], {
-            windowsHide: true,
-            stdio: 'ignore',
-        });
-        killer.once('error', fallback);
-        killer.once('close', (code) => {
-            if (code !== 0) fallback();
-        });
-        return killer;
-    } catch (_) {
-        fallback();
-        return null;
-    }
+// See js/process-utils.js (loaded before this file) for the implementation.
+function terminateVideo2XProcessTree(child, options) {
+    return terminateChildProcessTree(child, options);
 }
 
 class Video2XClient {

@@ -496,6 +496,10 @@ class FFmpegClient {
         // Reuse the normal output codec/quality/audio builder, replacing its
         // single video input with an image sequence plus the original media
         // as a second (audio) input.
+        // ponytail: relies on buildArgs()'s fixed 6-element prefix
+        // ('-y','-i',inputPath,'-progress','pipe:1','-nostats') and 1-element
+        // suffix (outputPath) never changing shape -- update these bounds if
+        // that prefix/suffix grows.
         const outputOptions = baseArgs.slice(6, -1);
         const args = [
             '-y',
