@@ -135,10 +135,8 @@ html, body {
 
 #hwaccel-status {
     margin: 0;
-    color: #81c784;
-    font-size: 16px;
-    font-weight: 700;
-    cursor: help;
+    color: #999;
+    font-size: 11px;
 }
 
 #hwaccel-status.unavailable {
@@ -174,18 +172,11 @@ html, body {
 }
 
 #hwaccel-field {
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
-}
-
-#hwaccel-field .checkbox-label {
-    flex: 0 0 auto;
+    min-height: 30px;
 }
 
 #hwaccel-field #hwaccel-status {
-    flex: 0 0 auto;
+    grid-column: 2;
 }
 
 /* ---- three-column workspace ---- */
@@ -221,18 +212,25 @@ html, body {
     flex: 0 0 300px;
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: 10px;
 }
 
 .settings-section-title {
-    margin: 2px 0 -6px;
-    padding-bottom: 5px;
-    color: #aaa;
-    border-bottom: 1px solid #3f3f3f;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 6px 0 1px;
+    color: #6f6f6f;
     font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-weight: 500;
+    letter-spacing: 0.04em;
+    white-space: nowrap;
+}
+
+.settings-section-title::after {
+    content: "";
+    flex: 1;
+    border-top: 1px solid #333;
 }
 
 #middle-panel {
@@ -498,35 +496,65 @@ html, body {
 
 #advanced-options,
 #log-details {
-    margin-bottom: 10px;
+    margin: 0;
     font-size: 11px;
 }
 
-#advanced-options summary,
 #log-details summary {
     cursor: pointer;
     color: #6a94d8;
     user-select: none;
 }
 
-#advanced-options summary:hover,
 #log-details summary:hover {
     color: #8fb3ea;
 }
 
-#advanced-options[open] summary,
 #log-details[open] summary {
     margin-bottom: 8px;
 }
 
 #advanced-options {
     font-size: 13px;
+    border-top: 1px solid #303030;
+    border-bottom: 1px solid #303030;
+}
+
+#advanced-options > summary {
     display: flex;
-    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 32px;
+    color: #999;
+    cursor: pointer;
+    user-select: none;
+    list-style: none;
+}
+
+#advanced-options > summary::-webkit-details-marker {
+    display: none;
+}
+
+#advanced-options > summary::after {
+    content: "›";
+    color: #666;
+    font-size: 18px;
+    line-height: 1;
+    transform: rotate(0deg);
+    transition: transform 120ms ease;
+}
+
+#advanced-options[open] > summary::after {
+    transform: rotate(90deg);
+}
+
+#advanced-options > summary:hover {
+    color: #ccc;
 }
 
 #advanced-options .field {
-    margin-top: 10px;
+    padding: 7px 0;
+    border-top: 1px solid #292929;
 }
 
 #item-list {
@@ -836,46 +864,109 @@ html, body {
 /* ---- right panel: settings ---- */
 
 .field {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
+    display: grid;
+    grid-template-columns: 96px minmax(0, 1fr);
+    align-items: center;
+    column-gap: 10px;
+    row-gap: 5px;
+    position: relative;
 }
 
-.field label:first-child {
+.field > label:first-child,
+.field > .field-label:first-child {
     font-size: 12px;
-    color: #999;
-    text-transform: uppercase;
-    font-weight: 600;
+    color: #aaa;
+    font-weight: 400;
+    line-height: 1.3;
 }
 
 .field-value {
-    text-transform: none;
     color: #6a94d8;
-    font-weight: 400;
+    margin-left: 3px;
 }
 
-/* A checkbox field's label is the clickable row itself, not a section
-   header -- override the uppercase/dim/bold field-header look above. */
-.checkbox-label {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    white-space: nowrap;
-    font-size: 13px !important;
-    color: #ddd !important;
-    text-transform: none !important;
-    font-weight: 400 !important;
+.switch-control {
+    position: relative;
+    justify-self: end;
+    width: 34px;
+    height: 20px;
     cursor: pointer;
+}
+
+.switch-control input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+}
+
+.switch-track {
+    display: block;
+    width: 100%;
+    height: 100%;
+    box-sizing: border-box;
+    background: #3a3a3a;
+    border: 1px solid #505050;
+    border-radius: 999px;
+    transition: background 120ms ease, border-color 120ms ease;
+}
+
+.switch-track::after {
+    content: "";
+    display: block;
+    width: 14px;
+    height: 14px;
+    margin: 2px;
+    background: #aaa;
+    border-radius: 50%;
+    transition: transform 120ms ease, background 120ms ease;
+}
+
+.switch-control input:checked + .switch-track {
+    background: #3f6fd1;
+    border-color: #5681da;
+}
+
+.switch-control input:checked + .switch-track::after {
+    background: #fff;
+    transform: translateX(14px);
+}
+
+.switch-control input:focus-visible + .switch-track {
+    outline: 2px solid #6a94d8;
+    outline-offset: 2px;
+}
+
+.switch-control input:disabled + .switch-track {
+    opacity: 0.4;
+    cursor: not-allowed;
 }
 
 .field select,
 .field input[type="number"],
 .field input[type="text"] {
+    width: 100%;
+    min-width: 0;
+    height: 32px;
+    box-sizing: border-box;
     background: #1a1a1a;
     border: 1px solid #3a3a3a;
     color: #ddd;
     padding: 6px 8px;
     border-radius: 4px;
+}
+
+.field select:hover,
+.field input[type="number"]:hover,
+.field input[type="text"]:hover {
+    border-color: #4b4b4b;
+}
+
+.field select:focus,
+.field input[type="number"]:focus,
+.field input[type="text"]:focus {
+    border-color: #5f83c7;
+    outline: none;
 }
 
 .range-row {
@@ -885,13 +976,21 @@ html, body {
 }
 
 .range-row input[type="range"] {
+    width: 100%;
+    min-width: 0;
     flex: 1;
+}
+
+.range-scale {
+    grid-column: 2;
+    display: flex;
+    justify-content: space-between;
+    margin-top: -3px;
 }
 
 .range-label {
     font-size: 11px;
-    color: #888;
-    flex: 0 0 auto;
+    color: #aaa;
 }
 
 .radio-row {
@@ -900,6 +999,18 @@ html, body {
     gap: 6px;
     font-size: 12px;
     color: #ddd;
+}
+
+.field > .hint,
+.field > button {
+    grid-column: 2;
+}
+
+#sample-test-field {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
 }
 
 .radio-row label {
@@ -914,6 +1025,50 @@ html, body {
     color: #888;
     margin: 0;
     line-height: 1.5;
+}
+
+/* Explanations stay out of the settings flow until their field title is
+   hovered or keyboard-focused. Status and result hints remain inline. */
+.field > label:first-child[tabindex="0"] {
+    justify-self: start;
+    cursor: help;
+}
+
+.option-description {
+    position: absolute;
+    z-index: 20;
+    top: calc(100% + 4px);
+    left: 0;
+    width: min(320px, 100%);
+    box-sizing: border-box;
+    padding: 8px 10px;
+    color: #ccc;
+    background: #252525;
+    border: 1px solid #484848;
+    border-radius: 6px;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transform: translateY(-2px);
+    transition: opacity 120ms ease, transform 120ms ease, visibility 120ms;
+}
+
+.option-description:empty {
+    display: none;
+}
+
+.field > label:first-child:hover ~ .option-description,
+.field > label:first-child:focus-visible ~ .option-description {
+    opacity: 1;
+    visibility: visible;
+    transform: translateY(0);
+}
+
+.field > label:first-child:focus-visible {
+    outline: 1px solid #6a94d8;
+    outline-offset: 3px;
+    border-radius: 2px;
 }
 
 .button-row {

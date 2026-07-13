@@ -123,9 +123,9 @@
                 <div class="field" id="video2x-feature" hidden>
                     <label for="processing-mode-select">處理方式</label>
                     <select id="processing-mode-select">
-                        <option value="compress">一般壓縮（FFmpeg）</option>
-                        <option value="video2x">AI 放大（Video2X）</option>
-                        <option value="realesrgan-ncnn">AI 放大（NCNN）</option>
+                        <option value="compress" title="使用 FFmpeg 進行一般影片壓縮。">FFmpeg 壓縮</option>
+                        <option value="video2x" title="使用 Video2X 進行 AI 放大。">Video2X 放大</option>
+                        <option value="realesrgan-ncnn" title="使用 Real-ESRGAN NCNN 進行 AI 放大。">NCNN 放大</option>
                     </select>
                     <p class="hint" id="video2x-status" aria-live="polite"></p>
                     <p class="hint" id="ncnn-status" aria-live="polite" hidden></p>
@@ -137,29 +137,27 @@
                 <div class="field" id="upscale-factor-field" hidden>
                     <label for="video2x-model-select">AI 放大模型</label>
                     <select id="video2x-model-select">
-                        <option value="realesr-animevideov3">AnimeVideo-v3（動畫影片，預設）</option>
-                        <option value="realesrgan-plus-anime">RealESRGAN Plus Anime（動畫細節）</option>
-                        <option value="realesrgan-plus">RealESRGAN Plus（真人／一般影片）</option>
+                        <option value="realesr-animevideov3" title="適合動畫影片，模型較小、速度較快，也是預設選擇。">AnimeVideo-v3</option>
+                        <option value="realesrgan-plus-anime" title="適合動畫插畫與細緻線條；目前模型通常只支援 4×。">Plus Anime</option>
+                        <option value="realesrgan-plus" title="適合真人、攝影與一般影片；目前模型通常只支援 4×。">RealESRGAN Plus</option>
                     </select>
-                    <p class="hint" id="video2x-model-hint"></p>
                 </div>
 
                 <div class="field" id="ncnn-model-field" hidden>
                     <label for="ncnn-model-select">AI 放大模型</label>
                     <select id="ncnn-model-select">
-                        <option value="Photo-Small-W2xEX">Photo-Small-W2xEX（真人／攝影，快速）</option>
+                        <option value="Photo-Small-W2xEX" title="適合真人與攝影影片，使用 Real-ESRGAN NCNN Vulkan 引擎，目前固定放大 2×。">Photo-Small-W2xEX</option>
                     </select>
-                    <p class="hint">使用 Real-ESRGAN NCNN Vulkan 引擎，目前此模型固定放大 2×。</p>
                 </div>
 
                 <div class="field" id="upscale-scale-field" hidden>
-                    <label for="upscale-factor-select">AI 放大倍率</label>
-                    <select id="upscale-factor-select">
+                    <label for="upscale-factor-select" tabindex="0">AI 放大倍率</label>
+                    <select id="upscale-factor-select" aria-describedby="upscale-factor-hint">
                         <option value="2">2×</option>
                         <option value="3">3×</option>
                         <option value="4">4×</option>
                     </select>
-                    <p class="hint">可用倍率依已安裝模型自動限制；AI 模式固定保留原音訊，且一次只處理一支影片。勾選 NVENC 時，最終 H.264/H.265 編碼也會使用 NVIDIA GPU。</p>
+                    <p class="hint option-description" id="upscale-factor-hint" role="tooltip">可用倍率依已安裝模型自動限制；AI 模式固定保留原音訊，且一次只處理一支影片。勾選 NVENC 時，最終 H.264/H.265 編碼也會使用 NVIDIA GPU。</p>
                 </div>
 
                 <div class="settings-section-title" id="output-settings-title">輸出設定</div>
@@ -167,22 +165,28 @@
                 <div class="field" id="format-field">
                     <label for="format-select">輸出格式</label>
                     <select id="format-select">
-                        <option value="mp4-h264">MP4（H.264，相容性最好）</option>
-                        <option value="mp4-h265">MP4（H.265，同畫質檔案更小）</option>
-                        <option value="webm-vp9">WebM（VP9）</option>
+                        <option value="mp4-h264" title="相容性最好，適合大多數播放裝置與平台。">MP4 · H.264</option>
+                        <option value="mp4-h265" title="同等畫質下檔案通常更小，但舊裝置相容性較差。">MP4 · H.265</option>
+                        <option value="webm-vp9" title="開放格式，使用 VP9 軟體編碼。">WebM · VP9</option>
                     </select>
                 </div>
 
                 <div class="field" id="hwaccel-field">
-                    <label class="checkbox-label"><input type="checkbox" id="hwaccel-checkbox" /> <span id="hwaccel-label">使用 NVIDIA 顯卡加速 (NVENC)</span></label>
+                    <span class="field-label" id="hwaccel-label" title="以 NVIDIA NVENC 進行最終影片編碼。">NVIDIA 編碼</span>
+                    <label class="switch-control">
+                        <input type="checkbox" id="hwaccel-checkbox" aria-labelledby="hwaccel-label" />
+                        <span class="switch-track" aria-hidden="true"></span>
+                    </label>
                     <p class="hint" id="hwaccel-status" aria-live="polite" hidden></p>
                 </div>
 
                 <div class="field" id="quality-field">
                     <label for="crf-range"><span id="quality-label">畫質</span> <span id="crf-value" class="field-value"></span></label>
                     <div class="range-row">
-                        <span class="range-label">畫質好</span>
                         <input id="crf-range" type="range" min="18" max="35" step="1" value="23" />
+                    </div>
+                    <div class="range-scale" aria-hidden="true">
+                        <span class="range-label">畫質好</span>
                         <span class="range-label">檔案小</span>
                     </div>
                 </div>
@@ -190,32 +194,32 @@
                 <div class="settings-section-title" id="compression-settings-title">壓縮設定</div>
 
                 <div class="field" id="resolution-field">
-                    <label for="resolution-select" id="resolution-label">解析度上限</label>
-                    <select id="resolution-select">
+                    <label for="resolution-select" id="resolution-label" tabindex="0">解析度上限</label>
+                    <select id="resolution-select" aria-describedby="resolution-hint">
                         <option value="original" id="resolution-original-option">保持原始</option>
                         <option value="2160p">2160p</option>
                         <option value="1440p">1440p</option>
                         <option value="1080p">1080p</option>
                         <option value="720p">720p</option>
                         <option value="480p">480p</option>
-                        <option value="custom">自訂（於進階選項設定）</option>
+                        <option value="custom" title="在進階選項中輸入自訂長邊。">自訂</option>
                     </select>
-                    <p class="hint" id="resolution-hint"></p>
+                    <p class="hint option-description" id="resolution-hint" role="tooltip"></p>
                 </div>
 
                 <details id="advanced-options">
                     <summary>進階選項</summary>
 
                     <div class="field" id="preset-field">
-                        <label for="preset-select">Preset（速度 ↔ 壓縮率）</label>
+                        <label for="preset-select">編碼速度</label>
                         <select id="preset-select">
-                            <option value="ultrafast">ultrafast（最快，檔案較大）</option>
+                            <option value="ultrafast" title="速度最快，但輸出檔案通常較大。">ultrafast</option>
                             <option value="veryfast">veryfast</option>
                             <option value="fast">fast</option>
-                            <option value="medium" selected>medium（預設）</option>
+                            <option value="medium" selected title="速度與壓縮率的預設平衡。">medium</option>
                             <option value="slow">slow</option>
                             <option value="slower">slower</option>
-                            <option value="veryslow">veryslow（最慢，壓縮率最佳）</option>
+                            <option value="veryslow" title="速度最慢，但壓縮率通常最佳。">veryslow</option>
                         </select>
                     </div>
 
@@ -228,18 +232,18 @@
                     </div>
 
                     <div class="field" id="target-size-field" hidden>
-                        <label for="target-size-input">目標檔案大小 (MB)</label>
+                        <label for="target-size-input">目標大小</label>
                         <input id="target-size-input" type="number" min="1" step="1" placeholder="例如 20" />
                     </div>
 
                     <div class="field" id="concurrency-field">
-                        <label for="concurrency-input">同時處理影片數量</label>
-                        <input id="concurrency-input" type="number" min="1" max="8" step="1" value="1" />
-                        <p class="hint">批次選取多支影片時，同時跑幾支壓縮。CPU 軟體編碼常常吃不滿所有核心，拉高這個數字可以更充分利用多核心加速；使用 NVENC 時部分顯卡/驅動限制同時編碼數量，建議維持 1。</p>
+                        <label for="concurrency-input" tabindex="0">同時處理</label>
+                        <input id="concurrency-input" type="number" min="1" max="8" step="1" value="1" aria-describedby="concurrency-hint" />
+                        <p class="hint option-description" id="concurrency-hint" role="tooltip">批次選取多支影片時，同時跑幾支壓縮。CPU 軟體編碼常常吃不滿所有核心，拉高這個數字可以更充分利用多核心加速；使用 NVENC 時部分顯卡/驅動限制同時編碼數量，建議維持 1。</p>
                     </div>
 
                     <div class="field" id="custom-resolution-field" hidden>
-                        <label for="custom-long-edge-input">自訂長邊 (px，短邊依比例自動計算)</label>
+                        <label for="custom-long-edge-input" title="短邊會依原始比例自動計算。">自訂長邊</label>
                         <input id="custom-long-edge-input" type="number" min="2" step="2" placeholder="例如 2560" />
                     </div>
 
@@ -253,28 +257,26 @@
                     </div>
 
                     <div class="field" id="audio-bitrate-field" hidden>
-                        <label for="audio-bitrate-input">音訊位元率 (kbps)</label>
+                        <label for="audio-bitrate-input">音訊位元率</label>
                         <input id="audio-bitrate-input" type="number" min="32" step="16" value="128" />
                     </div>
 
                     <div class="field" id="custom-args-field">
-                        <label for="custom-args-input">自訂 ffmpeg 參數（選填）</label>
-                        <input id="custom-args-input" type="text" spellcheck="false" placeholder="例如 -tune film" />
-                        <p class="hint">以空白分隔，不支援含空白的參數值。</p>
-                    </div>
-
-                    <div class="settings-section-title">完成後標籤</div>
-
-                    <div class="field">
-                        <label for="remove-tags-input">完成後移除標籤</label>
-                        <input id="remove-tags-input" type="text" placeholder="例如：待壓縮, 原始檔" />
-                        <p class="hint">使用逗號分隔多個標籤，留空則不移除。每種處理模式分別記憶。</p>
+                        <label for="custom-args-input" tabindex="0">FFmpeg 參數</label>
+                        <input id="custom-args-input" type="text" spellcheck="false" placeholder="例如 -tune film" aria-describedby="custom-args-hint" />
+                        <p class="hint option-description" id="custom-args-hint" role="tooltip">以空白分隔，不支援含空白的參數值。</p>
                     </div>
 
                     <div class="field">
-                        <label for="add-tags-input">完成後新增標籤</label>
-                        <input id="add-tags-input" type="text" placeholder="例如：已壓縮, H.265" />
-                        <p class="hint">使用逗號分隔多個標籤，留空則不新增。每種處理模式分別記憶。</p>
+                        <label for="remove-tags-input" tabindex="0">移除標籤</label>
+                        <input id="remove-tags-input" type="text" placeholder="例如：待壓縮, 原始檔" aria-describedby="remove-tags-hint" />
+                        <p class="hint option-description" id="remove-tags-hint" role="tooltip">使用逗號分隔多個標籤，留空則不移除。每種處理模式分別記憶。</p>
+                    </div>
+
+                    <div class="field">
+                        <label for="add-tags-input" tabindex="0">新增標籤</label>
+                        <input id="add-tags-input" type="text" placeholder="例如：已壓縮, H.265" aria-describedby="add-tags-hint" />
+                        <p class="hint option-description" id="add-tags-hint" role="tooltip">使用逗號分隔多個標籤，留空則不新增。每種處理模式分別記憶。</p>
                     </div>
                 </details>
 

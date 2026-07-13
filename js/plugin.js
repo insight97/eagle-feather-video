@@ -455,12 +455,6 @@ function updateVideo2XScaleOptions() {
     const model = document.getElementById('video2x-model-select').value;
     const scales = video2xCapabilities?.models?.[model] || [];
     updateUpscaleFactorOptions(scales);
-    const descriptions = {
-        'realesr-animevideov3': '適合動畫影片，模型較小、速度較快，也是預設選擇。',
-        'realesrgan-plus-anime': '適合動畫插畫與細緻線條；目前模型通常只支援 4×。',
-        'realesrgan-plus': '適合真人、攝影與一般影片；目前模型通常只支援 4×。',
-    };
-    document.getElementById('video2x-model-hint').textContent = descriptions[model] || '';
 }
 
 function chooseSupportedUpscaleFactor(requestedScale, supportedScales) {
@@ -503,7 +497,7 @@ async function detectAndApplyNvenc() {
 
     const available = await ffmpegClient.detectNvenc();
     checkbox.disabled = !available;
-    status.textContent = available ? '✓' : '✕';
+    status.textContent = available ? '' : 'NVENC 不可用';
     status.classList.toggle('unavailable', !available);
     status.title = available ? 'NVENC 可用' : 'NVENC 不可用';
     status.setAttribute('aria-label', status.title);
@@ -512,7 +506,7 @@ async function detectAndApplyNvenc() {
         const reason = ffmpegClient.getNvencError();
         if (reason) log(`NVENC 偵測失敗: ${reason}`);
     }
-    status.hidden = !checkbox.checked;
+    status.hidden = available;
 }
 
 // Shared readiness gate for both compression scopes. Item-specific pending
@@ -1811,14 +1805,9 @@ function updateConditionalFieldVisibility() {
     // no-op (buildArgs() already ignores it defensively for this format too).
     const format = document.getElementById('format-select').value;
     document.getElementById('hwaccel-field').hidden = format === 'webm-vp9';
-    const nvencOutput = document.getElementById('hwaccel-checkbox').checked && format !== 'webm-vp9';
     document.getElementById('quality-field').hidden = !aiMode && sizeMode === 'target-size';
-    document.getElementById('quality-label').textContent = aiMode
-        ? `輸出畫質（${nvencOutput ? 'NVENC CQ' : 'CRF'}）`
-        : '畫質';
-    document.getElementById('hwaccel-label').textContent = aiMode
-        ? '最終影片使用 NVIDIA 編碼（NVENC）'
-        : '使用 NVIDIA 顯卡加速（NVENC）';
+    document.getElementById('quality-label').textContent = '輸出畫質';
+    document.getElementById('hwaccel-label').textContent = 'NVIDIA 編碼';
     document.getElementById('sample-test-hint').textContent = aiMode
         ? '從目前播放位置擷取 3 秒片段進行 AI 放大；可查看進度並隨時取消。'
         : '從目前播放位置擷取 3 秒片段，測試壓縮畫質並預估輸出大小。結果可能因影片內容而有差異。';
@@ -1830,11 +1819,15 @@ function updateConditionalFieldVisibility() {
     document.getElementById('start-button').textContent = aiMode ? 'AI 放大全部' : '壓縮全部';
     document.getElementById('start-selected-button').textContent = aiMode ? 'AI 放大選取影片' : '壓縮選取影片';
     document.getElementById('estimate-size-button').hidden = false;
+    updateCrfValueLabel();
     updateSampleButtonState();
 }
 
 function updateCrfValueLabel() {
-    document.getElementById('crf-value').textContent = `(${document.getElementById('crf-range').value})`;
+    const format = document.getElementById('format-select').value;
+    const nvencOutput = document.getElementById('hwaccel-checkbox').checked && format !== 'webm-vp9';
+    const metric = nvencOutput ? 'CQ' : 'CRF';
+    document.getElementById('crf-value').textContent = `${metric} ${document.getElementById('crf-range').value}`;
 }
 
 // ---- batch run ----
@@ -2393,8 +2386,7 @@ async function forceStopAllWork() {
 }
 
 function setupCompressionEvents() {
-    document.getElementById('hwaccel-checkbox').addEventListener('change', (event) => {
-        document.getElementById('hwaccel-status').hidden = !event.currentTarget.checked;
+    document.getElementById('hwaccel-checkbox').addEventListener('change', () => {
         updateConditionalFieldVisibility();
     });
     document.getElementById('install-ffmpeg').addEventListener('click', async () => {
