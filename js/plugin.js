@@ -908,8 +908,11 @@ function handlePreviewTimeUpdate() {
 // still fires (and needs to, for the seek bar/time text) while paused.
 function startPreviewSyncLoop() {
     previewController.startSyncLoop({
-        requestFrame: requestAnimationFrame,
-        cancelFrame: cancelAnimationFrame,
+        // Eagle's Chromium host methods require `window` as their receiver;
+        // passing the bare functions through to PreviewController causes an
+        // Illegal invocation when playback pauses and cancels the frame.
+        requestFrame: (callback) => window.requestAnimationFrame(callback),
+        cancelFrame: (frameId) => window.cancelAnimationFrame(frameId),
         onTick: handlePreviewTimeUpdate,
     });
 }
