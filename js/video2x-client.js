@@ -1,3 +1,6 @@
+(() => {
+'use strict';
+
 const VIDEO2X_CODECS = {
     'mp4-h264': 'libx264',
     'mp4-h265': 'libx265',
@@ -153,3 +156,4 @@ if (typeof module !== 'undefined' && module.exports) {
     };
 }
 if (typeof globalThis !== 'undefined') globalThis.Video2XClient = Video2XClient;
+})();

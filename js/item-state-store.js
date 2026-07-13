@@ -1,3 +1,6 @@
+(() => {
+'use strict';
+
 class ItemStateStore {
     constructor() {
         this.states = new Map();
@@ -122,3 +125,4 @@ class ItemStateStore {
 
 if (typeof module !== 'undefined' && module.exports) module.exports = { ItemStateStore };
 if (typeof globalThis !== 'undefined') globalThis.ItemStateStore = ItemStateStore;
+})();

@@ -1,3 +1,6 @@
+(() => {
+'use strict';
+
 class PreviewController {
     constructor({ mediaReadyTimeoutMs = 10000 } = {}) {
         this.pairs = [];
@@ -330,3 +333,4 @@ class PreviewController {
 
 if (typeof module !== 'undefined' && module.exports) module.exports = { PreviewController };
 if (typeof globalThis !== 'undefined') globalThis.PreviewController = PreviewController;
+})();

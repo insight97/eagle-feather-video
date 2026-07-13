@@ -1,3 +1,6 @@
+(() => {
+'use strict';
+
 class CompressionScheduler {
     constructor({ runJob, onJobQueued, onJobCancelled, onStateChange, onSessionStart, onSessionFinish } = {}) {
         if (typeof runJob !== 'function') throw new TypeError('runJob is required');
@@ -127,3 +130,4 @@ class CompressionScheduler {
 
 if (typeof module !== 'undefined' && module.exports) module.exports = { CompressionScheduler };
 if (typeof globalThis !== 'undefined') globalThis.CompressionScheduler = CompressionScheduler;
+})();

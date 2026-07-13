@@ -132,7 +132,7 @@ function loadPluginLogic({ tempFileUtils } = {}) {
     };
     vm.createContext(context);
     const source = fs.readFileSync(path.join(__dirname, '..', 'js', 'plugin.js'), 'utf8');
-    vm.runInContext(`${source}\n;globalThis.__testExports = {
+    const testExports = `;globalThis.__testExports = {
         cancelPendingVideoReadyWaits,
         activatePreviewPair,
         activePreviewPair,
@@ -178,7 +178,10 @@ function loadPluginLogic({ tempFileUtils } = {}) {
         shouldLoopSampleResult,
         shouldUseSampleLoopBuffer,
         takePreparedSamplePair,
-    };`, context);
+    };`;
+    const instrumentedSource = source.replace(/\n\}\)\(\);\s*$/, `\n${testExports}\n})();`);
+    assert.notEqual(instrumentedSource, source, 'plugin IIFE test hook was not injected');
+    vm.runInContext(instrumentedSource, context);
     return { context, ...context.__testExports };
 }
 
@@ -284,6 +287,38 @@ test('FFmpeg and Video2X renderer scripts share a global scope without declarati
         const source = fs.readFileSync(path.join(__dirname, '..', 'js', file), 'utf8');
         assert.doesNotThrow(() => vm.runInContext(source, context, { filename: file }));
     }
+});
+
+test('all renderer scripts load in index order inside one browser global scope', () => {
+    const registeredWindowEvents = [];
+    const context = vm.createContext({
+        AbortController,
+        EventTarget,
+        console,
+        module: undefined,
+        process,
+        require,
+        setTimeout,
+        clearTimeout,
+        document: { getElementById: () => null },
+        window: {
+            addEventListener: (name) => registeredWindowEvents.push(name),
+        },
+        eagle: {
+            item: {},
+            onPluginCreate() {},
+            onPluginRun() {},
+            onPluginBeforeExit() {},
+        },
+    });
+    const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+    const scripts = [...html.matchAll(/<script\s+src="([^"]+)"/g)].map((match) => match[1]);
+    assert.ok(scripts.length > 0);
+    for (const relativePath of scripts) {
+        const source = fs.readFileSync(path.join(__dirname, '..', relativePath), 'utf8');
+        assert.doesNotThrow(() => vm.runInContext(source, context, { filename: relativePath }), relativePath);
+    }
+    assert.deepEqual(registeredWindowEvents, ['error', 'unhandledrejection']);
 });
 
 test('Video2X progress parser accepts terminal progress output', () => {

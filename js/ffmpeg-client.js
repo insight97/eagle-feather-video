@@ -1,3 +1,6 @@
+(() => {
+'use strict';
+
 // Wraps the Eagle-managed FFmpeg dependency plugin (eagle.extraModule.ffmpeg)
 // and drives ffmpeg/ffprobe via child_process. No network calls -- everything
 // runs against local binaries whose paths Eagle resolves for us.
@@ -586,3 +589,8 @@ function computeTargetVideoBitrateKbps(settings, durationSec, { container, sourc
 }
 
 if (typeof module !== 'undefined') module.exports = { FFmpegClient, durationFromPacketCountData, parseMediaDuration };
+if (typeof globalThis !== 'undefined') {
+    globalThis.FFmpegClient = FFmpegClient;
+    globalThis.FFMPEG_FORMAT_PROFILES = FORMAT_PROFILES;
+}
+})();

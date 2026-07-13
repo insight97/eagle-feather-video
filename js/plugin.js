@@ -1,3 +1,6 @@
+(() => {
+'use strict';
+
 const STORAGE_KEY_LEFT_WIDTH = 'video-compressor:leftWidth';
 const STORAGE_KEY_RIGHT_WIDTH = 'video-compressor:rightWidth';
 const STORAGE_KEY_SETTINGS = 'video-compressor:settings';
@@ -1729,7 +1732,7 @@ async function compressOneItem(item, settings, signal) {
         setItemStatus(item.id, '分析中...');
         const srcMeta = await probeOriginal(item);
 
-        outPath = path.join(os.tmpdir(), `eagle-compress-${Date.now()}-${item.id}.${FORMAT_PROFILES[settings.format].container}`);
+        outPath = path.join(os.tmpdir(), `eagle-compress-${Date.now()}-${item.id}.${FFMPEG_FORMAT_PROFILES[settings.format].container}`);
 
         setItemStatus(item.id, video2xMode ? 'AI 放大中...' : '壓縮中 0%');
         const processOptions = {
@@ -2098,3 +2101,4 @@ eagle.onPluginCreate(async (plugin) => {
 eagle.onPluginRun(async () => {
     await loadSelectedItems();
 });
+})();

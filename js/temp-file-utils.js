@@ -1,3 +1,6 @@
+(() => {
+'use strict';
+
 const TEMP_FILE_PREFIX = 'eagle-compress-';
 const DEFAULT_DELETE_ATTEMPTS = 8;
 const DEFAULT_RETRY_DELAY_MS = 250;
@@ -110,3 +113,4 @@ if (typeof window === 'undefined' && typeof module !== 'undefined' && module.exp
     module.exports = tempFileUtils;
 }
 if (typeof globalThis !== 'undefined') globalThis.TempFileUtils = tempFileUtils;
+})();

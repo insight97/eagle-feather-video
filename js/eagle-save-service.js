@@ -1,3 +1,6 @@
+(() => {
+'use strict';
+
 class EagleSaveService {
     constructor(eagleApi, {
         timeoutMs = 30000,
@@ -68,3 +71,4 @@ class EagleSaveService {
 
 if (typeof module !== 'undefined' && module.exports) module.exports = { EagleSaveService };
 if (typeof globalThis !== 'undefined') globalThis.EagleSaveService = EagleSaveService;
+})();

@@ -1,3 +1,6 @@
+(() => {
+'use strict';
+
 function formatBytes(bytes) {
     if (!Number.isFinite(bytes)) return '';
     if (bytes < 1024) return `${bytes} B`;
@@ -47,3 +50,4 @@ function tagsEqual(left, right) {
 const compressionUtils = { applyTagRules, calculateSizeChange, formatBytes, parseTagList, tagsEqual };
 if (typeof module !== 'undefined' && module.exports) module.exports = compressionUtils;
 if (typeof globalThis !== 'undefined') Object.assign(globalThis, compressionUtils);
+})();
