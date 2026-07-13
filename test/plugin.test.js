@@ -195,6 +195,7 @@ function loadPluginLogic({ tempFileUtils } = {}) {
     const source = fs.readFileSync(path.join(__dirname, '..', 'js', 'plugin.js'), 'utf8');
     const testExports = `;globalThis.__testExports = {
         cancelPendingVideoReadyWaits,
+        chooseSupportedUpscaleFactor,
         activatePreviewPair,
         activePreviewPair,
         currentPreviewWindow,
@@ -249,6 +250,23 @@ function loadPluginLogic({ tempFileUtils } = {}) {
     vm.runInContext(instrumentedSource, context);
     return { context, ...context.__testExports };
 }
+
+test('unsupported upscale factors automatically fall back to a model-supported scale', () => {
+    const { chooseSupportedUpscaleFactor } = loadPluginLogic();
+    assert.equal(chooseSupportedUpscaleFactor(4, [2]), 2);
+    assert.equal(chooseSupportedUpscaleFactor(3, [2, 3, 4]), 3);
+    assert.equal(chooseSupportedUpscaleFactor(2, [4]), 4);
+    assert.equal(chooseSupportedUpscaleFactor(2, []), null);
+});
+
+test('background Video2X capability detection cannot overwrite the active NCNN scale', () => {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'js', 'plugin.js'), 'utf8');
+    const start = source.indexOf('function updateVideo2XModelOptions()');
+    const end = source.indexOf('function updateVideo2XScaleOptions()', start);
+    const functionSource = source.slice(start, end);
+    assert.match(functionSource, /processing-mode-select'\)\.value === 'video2x'/);
+    assert.match(functionSource, /updateVideo2XScaleOptions\(\)/);
+});
 
 test('tag lists trim blanks and remove duplicates', () => {
     assert.deepEqual(

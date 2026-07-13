@@ -391,6 +391,7 @@ async function checkNcnn() {
     installButton.hidden = ncnnReady || !ncnnMode || !ncnnClient.executablePath;
     installButton.disabled = ncnnInstalling;
     if (!ncnnInstalling) installButton.textContent = '下載並安裝 NCNN';
+    if (ncnnMode) updateNcnnScaleOptions();
     updateStartButtonState();
 }
 
@@ -437,26 +438,53 @@ function updateVideo2XModelOptions() {
         const fallback = Array.from(modelSelect.options).find((option) => !option.disabled);
         if (fallback) modelSelect.value = fallback.value;
     }
-    updateVideo2XScaleOptions();
+    // Capability probes finish asynchronously during startup. Do not let a
+    // background Video2X probe overwrite the locked NCNN scale after settings
+    // have already restored the UI to NCNN mode.
+    if (document.getElementById('processing-mode-select').value === 'video2x') {
+        updateVideo2XScaleOptions();
+    }
 }
 
 function updateVideo2XScaleOptions() {
     const model = document.getElementById('video2x-model-select').value;
-    const scaleSelect = document.getElementById('upscale-factor-select');
     const scales = video2xCapabilities?.models?.[model] || [];
-    for (const option of scaleSelect.options) {
-        option.disabled = !scales.includes(Number(option.value));
-    }
-    if (scaleSelect.selectedOptions[0]?.disabled) {
-        const fallback = Array.from(scaleSelect.options).find((option) => !option.disabled);
-        if (fallback) scaleSelect.value = fallback.value;
-    }
+    updateUpscaleFactorOptions(scales);
     const descriptions = {
         'realesr-animevideov3': '適合動畫影片，模型較小、速度較快，也是預設選擇。',
         'realesrgan-plus-anime': '適合動畫插畫與細緻線條；目前模型通常只支援 4×。',
         'realesrgan-plus': '適合真人、攝影與一般影片；目前模型通常只支援 4×。',
     };
     document.getElementById('video2x-model-hint').textContent = descriptions[model] || '';
+}
+
+function chooseSupportedUpscaleFactor(requestedScale, supportedScales) {
+    const scales = supportedScales.map(Number).filter((scale) => scale > 0);
+    const requested = Number(requestedScale);
+    return scales.includes(requested) ? requested : (scales[0] ?? null);
+}
+
+function updateUpscaleFactorOptions(scales, { locked = false } = {}) {
+    const scaleSelect = document.getElementById('upscale-factor-select');
+    const supportedScales = scales.map(Number).filter((scale) => scale > 0);
+    for (const option of scaleSelect.options) {
+        option.disabled = !supportedScales.includes(Number(option.value));
+    }
+    const selectedScale = chooseSupportedUpscaleFactor(scaleSelect.value, supportedScales);
+    if (selectedScale != null) scaleSelect.value = String(selectedScale);
+    scaleSelect.disabled = locked;
+}
+
+function updateNcnnScaleOptions() {
+    const model = document.getElementById('ncnn-model-select').value;
+    const supportedScale = ncnnCapabilities?.models?.[model] || NCNN_MODELS?.[model]?.scale || 2;
+    updateUpscaleFactorOptions([supportedScale], { locked: true });
+}
+
+function syncUpscaleFactorOptionsForCurrentMode() {
+    const processingMode = document.getElementById('processing-mode-select').value;
+    if (processingMode === 'video2x') updateVideo2XScaleOptions();
+    else if (processingMode === 'realesrgan-ncnn') updateNcnnScaleOptions();
 }
 
 // Runs the real (throwaway) NVENC test encode and reflects the result on the
@@ -1721,8 +1749,7 @@ function updateConditionalFieldVisibility() {
     document.getElementById('upscale-factor-field').hidden = !video2xMode;
     document.getElementById('ncnn-model-field').hidden = !ncnnMode;
     document.getElementById('upscale-scale-field').hidden = !aiMode;
-    document.getElementById('upscale-factor-select').disabled = ncnnMode;
-    if (ncnnMode) document.getElementById('upscale-factor-select').value = '2';
+    if (ncnnMode) updateNcnnScaleOptions();
     document.getElementById('video2x-settings-title').hidden = !aiMode;
     document.getElementById('compression-settings-title').hidden = aiMode;
     document.getElementById('video2x-status').hidden = !video2xMode;
@@ -2375,11 +2402,12 @@ function setupCompressionEvents() {
     });
     document.getElementById('crf-range').addEventListener('input', updateCrfValueLabel);
     document.getElementById('processing-mode-select').addEventListener('change', () => {
-        if (document.getElementById('processing-mode-select').value === 'video2x') updateVideo2XScaleOptions();
+        syncUpscaleFactorOptionsForCurrentMode();
         updateConditionalFieldVisibility();
         updateStartButtonState();
     });
     document.getElementById('video2x-model-select').addEventListener('change', updateVideo2XScaleOptions);
+    document.getElementById('ncnn-model-select').addEventListener('change', updateNcnnScaleOptions);
     document.querySelectorAll('input[name="size-mode"]').forEach((el) => el.addEventListener('change', updateConditionalFieldVisibility));
     ['resolution-select', 'audio-select', 'format-select'].forEach((id) => {
         document.getElementById(id).addEventListener('change', updateConditionalFieldVisibility);
