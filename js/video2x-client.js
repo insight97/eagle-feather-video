@@ -57,13 +57,17 @@ function buildVideo2XArgs(settings, { inputPath, outputPath }) {
     const useNvenc = settings.hwAccel === 'nvenc' && !!VIDEO2X_NVENC_CODECS[settings.format];
     const codec = useNvenc ? VIDEO2X_NVENC_CODECS[settings.format] : VIDEO2X_CODECS[settings.format];
     if (!codec) throw new Error(`Unsupported Video2X output format: ${settings.format}`);
+    const model = settings.video2xModel || 'realesr-animevideov3';
+    if (!['realesr-animevideov3', 'realesrgan-plus-anime', 'realesrgan-plus'].includes(model)) {
+        throw new Error(`Unsupported RealESRGAN model: ${model}`);
+    }
 
     const args = [
         '-i', inputPath,
         '-o', outputPath,
         '-p', 'realesrgan',
         '-s', String(scale),
-        '--realesrgan-model', 'realesr-animevideov3',
+        '--realesrgan-model', model,
         '-d', String(settings.video2xDevice ?? 0),
         '-c', codec,
     ];

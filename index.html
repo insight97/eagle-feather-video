@@ -130,13 +130,22 @@
                 </div>
 
                 <div class="field" id="upscale-factor-field" hidden>
+                    <label for="video2x-model-select">AI 放大模型</label>
+                    <select id="video2x-model-select">
+                        <option value="realesr-animevideov3">AnimeVideo-v3（動畫影片，預設）</option>
+                        <option value="realesrgan-plus-anime">RealESRGAN Plus Anime（動畫細節）</option>
+                        <option value="realesrgan-plus">RealESRGAN Plus（真人／一般影片）</option>
+                    </select>
+                </div>
+
+                <div class="field" id="upscale-scale-field" hidden>
                     <label for="upscale-factor-select">AI 放大倍率</label>
                     <select id="upscale-factor-select">
                         <option value="2">2×</option>
                         <option value="3">3×</option>
                         <option value="4">4×</option>
                     </select>
-                    <p class="hint">使用 realesr-animevideov3；AI 模式固定保留原音訊，且一次只處理一支影片。勾選 NVENC 時，最終 H.264/H.265 編碼也會使用 NVIDIA GPU。</p>
+                    <p class="hint">可用倍率依已安裝模型自動限制；AI 模式固定保留原音訊，且一次只處理一支影片。勾選 NVENC 時，最終 H.264/H.265 編碼也會使用 NVIDIA GPU。</p>
                 </div>
 
                 <div class="field">

@@ -352,7 +352,34 @@ async function checkVideo2X() {
         status.title = '一般 FFmpeg 壓縮仍可使用';
     }
     status.classList.toggle('unavailable', !video2xReady);
+    updateVideo2XModelOptions();
     updateStartButtonState();
+}
+
+function updateVideo2XModelOptions() {
+    const modelSelect = document.getElementById('video2x-model-select');
+    const models = video2xCapabilities?.models || {};
+    for (const option of modelSelect.options) {
+        option.disabled = !models[option.value]?.length;
+    }
+    if (modelSelect.selectedOptions[0]?.disabled) {
+        const fallback = Array.from(modelSelect.options).find((option) => !option.disabled);
+        if (fallback) modelSelect.value = fallback.value;
+    }
+    updateVideo2XScaleOptions();
+}
+
+function updateVideo2XScaleOptions() {
+    const model = document.getElementById('video2x-model-select').value;
+    const scaleSelect = document.getElementById('upscale-factor-select');
+    const scales = video2xCapabilities?.models?.[model] || [];
+    for (const option of scaleSelect.options) {
+        option.disabled = !scales.includes(Number(option.value));
+    }
+    if (scaleSelect.selectedOptions[0]?.disabled) {
+        const fallback = Array.from(scaleSelect.options).find((option) => !option.disabled);
+        if (fallback) scaleSelect.value = fallback.value;
+    }
 }
 
 // Runs the real (throwaway) NVENC test encode and reflects the result on the
@@ -1512,6 +1539,7 @@ function handleDiscardClick(itemId) {
 // handled separately since it has no single element to read a .value from).
 const SETTINGS_FIELDS = [
     ['processingMode', 'processing-mode-select'],
+    ['video2xModel', 'video2x-model-select'],
     ['upscaleFactor', 'upscale-factor-select'],
     ['format', 'format-select'],
     ['crf', 'crf-range'],
@@ -1573,6 +1601,7 @@ function updateConditionalFieldVisibility() {
     const video2xMode = FEATURES.video2xUpscale
         && document.getElementById('processing-mode-select').value === 'video2x';
     document.getElementById('upscale-factor-field').hidden = !video2xMode;
+    document.getElementById('upscale-scale-field').hidden = !video2xMode;
     const sizeMode = document.querySelector('input[name="size-mode"]:checked').value;
     document.getElementById('target-size-field').hidden = video2xMode || sizeMode !== 'target-size';
 
@@ -1625,7 +1654,8 @@ function validateSettingsOrGetError(settings) {
     if (settings.processingMode === 'video2x') {
         if (!FEATURES.video2xUpscale) return 'Video2X 功能目前未啟用';
         if (!video2xReady) return '找不到 Video2X CLI，請先安裝後重新開啟外掛';
-        if (![2, 3, 4].includes(settings.upscaleFactor)) return 'AI 放大倍率必須是 2×、3× 或 4×';
+        const availableScales = video2xCapabilities?.models?.[settings.video2xModel] || [];
+        if (!availableScales.includes(settings.upscaleFactor)) return '所選 AI 模型不支援這個放大倍率';
         return null;
     }
     if (settings.sizeMode === 'target-size' && !(settings.targetSizeMB > 0)) return '請填寫大於 0 的目標檔案大小';
@@ -1972,6 +2002,7 @@ function setupCompressionEvents() {
         updateConditionalFieldVisibility();
         updateStartButtonState();
     });
+    document.getElementById('video2x-model-select').addEventListener('change', updateVideo2XScaleOptions);
     document.querySelectorAll('input[name="size-mode"]').forEach((el) => el.addEventListener('change', updateConditionalFieldVisibility));
     ['resolution-select', 'audio-select', 'format-select'].forEach((id) => {
         document.getElementById(id).addEventListener('change', updateConditionalFieldVisibility);

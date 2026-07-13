@@ -308,6 +308,23 @@ test('Video2X maps H.264 and H.265 output to NVENC quality options', () => {
     assert.equal(hevcArgs[hevcArgs.indexOf('-c') + 1], 'hevc_nvenc');
 });
 
+test('Video2X passes a selected installed RealESRGAN model to the CLI', () => {
+    const args = buildVideo2XArgs({
+        upscaleFactor: 4,
+        video2xModel: 'realesrgan-plus-anime',
+        format: 'mp4-h264',
+        hwAccel: 'none',
+        crf: 22,
+        preset: 'medium',
+    }, { inputPath: 'in.mp4', outputPath: 'out.mp4' });
+    assert.equal(args[args.indexOf('--realesrgan-model') + 1], 'realesrgan-plus-anime');
+    assert.throws(() => buildVideo2XArgs({
+        upscaleFactor: 4,
+        video2xModel: 'unknown-model',
+        format: 'mp4-h264',
+    }, { inputPath: 'in.mp4', outputPath: 'out.mp4' }), /Unsupported RealESRGAN model/);
+});
+
 test('Video2X keeps VP9 on its software encoder when NVENC is selected', () => {
     const args = buildVideo2XArgs({
         upscaleFactor: 2, format: 'webm-vp9', hwAccel: 'nvenc',
