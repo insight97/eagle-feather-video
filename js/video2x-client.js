@@ -60,9 +60,27 @@ function parseVideo2XProgress(text) {
     // The percentage starts after "(" rather than whitespace, and a pipe can
     // split that line across chunks. The caller retains a short rolling
     // buffer; this parser also accepts a plain percentage for compatibility.
-    const matches = [...String(text).matchAll(/(?:frame=\d+\/\d+\s+\(|[^\d.]|^)(\d{1,3}(?:\.\d+)?)%/g)];
+    const details = parseVideo2XProgressDetails(text);
+    if (details) return details.percent;
+    const matches = [...String(text).matchAll(/(?:[^\d.]|^)(\d{1,3}(?:\.\d+)?)%/g)];
     if (!matches.length) return null;
     return Math.min(100, Math.max(0, Number(matches[matches.length - 1][1])));
+}
+
+function parseVideo2XProgressDetails(text) {
+    const matches = [...String(text).matchAll(
+        /frame=(\d+)\/(\d+)\s+\((\d{1,3}(?:\.\d+)?)%\);\s*fps=(\d+(?:\.\d+)?);\s*elapsed=(\d{2}:\d{2}:\d{2});\s*remaining=(\d{2}:\d{2}:\d{2})/g,
+    )];
+    if (!matches.length) return null;
+    const match = matches[matches.length - 1];
+    return {
+        processedFrames: Number(match[1]),
+        totalFrames: Number(match[2]),
+        percent: Math.min(100, Math.max(0, Number(match[3]))),
+        fps: Number(match[4]),
+        elapsed: match[5],
+        remaining: match[6],
+    };
 }
 
 function hasCompletedVideo2XOutput(logText, outputPath, fs = require('fs')) {
@@ -131,8 +149,12 @@ class Video2XClient {
                 const value = chunk.toString();
                 stderrTail = (stderrTail + value).slice(-6000);
                 progressBuffer = (progressBuffer + value).slice(-1000);
-                const percent = parseVideo2XProgress(progressBuffer);
-                if (percent != null) onProgress?.({ percent });
+                const details = parseVideo2XProgressDetails(progressBuffer);
+                if (details) onProgress?.(details);
+                else {
+                    const percent = parseVideo2XProgress(progressBuffer);
+                    if (percent != null) onProgress?.({ percent });
+                }
             };
             child.stdout.on('data', consume);
             child.stderr.on('data', consume);
@@ -178,6 +200,7 @@ if (typeof module !== 'undefined' && module.exports) {
         defaultVideo2XPath,
         hasCompletedVideo2XOutput,
         parseVideo2XProgress,
+        parseVideo2XProgressDetails,
         terminateVideo2XProcessTree,
     };
 }

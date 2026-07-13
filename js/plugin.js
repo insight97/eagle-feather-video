@@ -300,6 +300,13 @@ function setItemStatus(itemId, text, kind) {
     row.className = `item-status ${kind || ''}`.trim();
 }
 
+function video2xProgressText(prefix, { percent, fps, remaining }) {
+    let text = `${prefix} ${percent.toFixed(0)}%`;
+    if (Number.isFinite(fps)) text += ` · ${fps.toFixed(2)} FPS`;
+    if (remaining) text += ` · 剩餘 ${remaining}`;
+    return text;
+}
+
 async function checkFfmpeg() {
     setFfmpegStatus(null, '檢查 FFmpeg 中...');
     const installButton = document.getElementById('install-ffmpeg');
@@ -931,10 +938,14 @@ function updateSampleButtonState() {
     const button = document.getElementById('estimate-size-button');
     const video2xMode = FEATURES.video2xUpscale
         && document.getElementById('processing-mode-select')?.value === 'video2x';
-    button.textContent = previewMode === 'sample'
-        ? '結束測試比對'
-        : video2xMode ? '測試 AI 放大' : '測試壓縮';
-    button.disabled = !!currentEstimateAbortController;
+    if (currentEstimateAbortController) {
+        button.textContent = video2xMode ? '取消 AI 測試' : '取消測試壓縮';
+    } else {
+        button.textContent = previewMode === 'sample'
+            ? '結束測試比對'
+            : video2xMode ? '測試 AI 放大' : '測試壓縮';
+    }
+    button.disabled = false;
 }
 
 function setEstimateResult(itemId, text) {
@@ -1644,7 +1655,6 @@ function startBatch(items, scopeLabel) {
 // why this can't be done as a plain calculation for CRF mode.
 async function estimateActiveItemSize() {
     const resultEl = document.getElementById('estimate-size-result');
-    const button = document.getElementById('estimate-size-button');
     const item = selectedItems.find((it) => it.id === activeItemId);
 
     if (!item) {
@@ -1662,10 +1672,10 @@ async function estimateActiveItemSize() {
         return;
     }
 
-    button.disabled = true;
     const video2xMode = settings.processingMode === 'video2x';
     setEstimateResult(item.id, video2xMode ? '擷取 3 秒片段並進行 AI 放大...' : '取樣預估中...（擷取片段試壓）');
     currentEstimateAbortController = new AbortController();
+    updateSampleButtonState();
     updateStartButtonState();
     // Sample from wherever the user currently has the original scrubbed to
     // in the preview -- lets them pick the region to test, not just a fixed
@@ -1681,6 +1691,9 @@ async function estimateActiveItemSize() {
             sourceAudioBitrateKbps: srcMeta.audioBitrateKbps,
             sampleStart: sampleStartRequested,
             signal: currentEstimateAbortController.signal,
+            onProgress: video2xMode
+                ? (progress) => setEstimateResult(item.id, video2xProgressText('AI 測試放大中', progress))
+                : undefined,
         };
         const result = video2xMode
             ? await estimateVideo2XSample(sharedOptions)
@@ -1720,7 +1733,7 @@ async function estimateActiveItemSize() {
     }
 }
 
-async function estimateVideo2XSample({ inputPath, settings, durationSec, sampleStart, signal }) {
+async function estimateVideo2XSample({ inputPath, settings, durationSec, sampleStart, signal, onProgress }) {
     const fs = require('fs');
     const os = require('os');
     const path = require('path');
@@ -1731,7 +1744,9 @@ async function estimateVideo2XSample({ inputPath, settings, durationSec, sampleS
     const samplePath = path.join(os.tmpdir(), `eagle-compress-video2x-sample-${Date.now()}-${Math.random().toString(36).slice(2)}.${profile.container}`);
     let completed = false;
     try {
-        await video2xClient.upscale({ inputPath: sourceSample.samplePath, outputPath: samplePath, settings, signal });
+        await video2xClient.upscale({
+            inputPath: sourceSample.samplePath, outputPath: samplePath, settings, signal, onProgress,
+        });
         const sampleBytes = fs.statSync(samplePath).size;
         completed = true;
         return {
@@ -1779,7 +1794,9 @@ async function compressOneItem(item, settings, signal) {
             sourceAudioCodec: srcMeta.audioCodec,
             sourceAudioBitrateKbps: srcMeta.audioBitrateKbps,
             signal,
-            onProgress: ({ percent }) => setItemStatus(item.id, `${video2xMode ? 'AI 放大中' : '壓縮中'} ${percent.toFixed(0)}%`),
+            onProgress: (progress) => setItemStatus(item.id, video2xMode
+                ? video2xProgressText('AI 放大中', progress)
+                : `壓縮中 ${progress.percent.toFixed(0)}%`),
         };
         if (video2xMode) await video2xClient.upscale(processOptions);
         else await ffmpegClient.compress(processOptions);
@@ -1904,6 +1921,13 @@ function setupCompressionEvents() {
     document.getElementById('cancel-button').addEventListener('click', cancelBatch);
     document.getElementById('cancel-selected-button').addEventListener('click', cancelSelectedCompression);
     document.getElementById('estimate-size-button').addEventListener('click', () => {
+        if (currentEstimateAbortController) {
+            currentEstimateAbortController.abort();
+            const button = document.getElementById('estimate-size-button');
+            button.textContent = '取消中...';
+            button.disabled = true;
+            return;
+        }
         if (previewMode === 'sample') {
             exitSamplePreview();
             return;

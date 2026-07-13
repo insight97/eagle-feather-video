@@ -15,6 +15,7 @@ const {
     defaultVideo2XPath,
     hasCompletedVideo2XOutput,
     parseVideo2XProgress,
+    parseVideo2XProgressDetails,
     terminateVideo2XProcessTree,
 } = require('../js/video2x-client');
 const {
@@ -329,6 +330,20 @@ test('Video2X progress parser accepts terminal progress output', () => {
     assert.equal(parseVideo2XProgress('frame=12/240 (5.00%); fps=2.40'), 5);
     assert.equal(parseVideo2XProgress('no percentage here'), null);
     assert.equal(parseVideo2XProgress(' 101%'), 100);
+});
+
+test('Video2X progress parser returns frames, FPS, and remaining time', () => {
+    assert.deepEqual(parseVideo2XProgressDetails(
+        '\r\u001b[Kframe=12/240 (5.00%); fps=2.40; elapsed=00:00:05; remaining=00:01:35',
+    ), {
+        processedFrames: 12,
+        totalFrames: 240,
+        percent: 5,
+        fps: 2.4,
+        elapsed: '00:00:05',
+        remaining: '00:01:35',
+    });
+    assert.equal(parseVideo2XProgressDetails('Processing 5%'), null);
 });
 
 test('Video2X accepts a native teardown error only after a completed non-empty output', () => {
