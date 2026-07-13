@@ -940,6 +940,16 @@ async function loopSamplePreview() {
     });
 }
 
+// Normal mode loops the complete timeline. Use the shared seek/play path
+// instead of the video element's native `loop` attribute so an available
+// result preview restarts on the same frame as the original.
+async function loopFullPreview() {
+    if (previewMode !== 'normal') return;
+    pausePreviewPlayback();
+    seekPreviewTo(0);
+    await playPreviewInSync();
+}
+
 // Drives the seek bar/time text from the original's natural playback (the
 // "primary" video), and nudges the result back in line if it's drifted --
 // different codecs decode at slightly different real-world speeds, so even
@@ -2162,8 +2172,7 @@ eagle.onPluginCreate(async (plugin) => {
                 loopSamplePreview();
                 return;
             }
-            stopPreviewSyncLoop();
-            if (previewResultAvailable) previewVideoResult.pause();
+            loopFullPreview();
         });
         // The rAF sync loop owns updates during playback. timeupdate still
         // handles paused scrubbing for whichever original buffer is visible.

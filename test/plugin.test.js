@@ -191,6 +191,7 @@ function loadPluginLogic({ tempFileUtils } = {}) {
         }),
         invalidateSamplePreparation: () => previewController.invalidateSamplePreparation(),
         isVideoItem,
+        loopFullPreview,
         loopSamplePreview,
         prepareSampleLoopPair,
         getPreviewZoom: () => ({ ...previewController.zoom }),
@@ -1220,6 +1221,26 @@ test('sample loop fallback seeks in place and preserves playback', async () => {
     await loopSamplePreview();
     assert.equal(getSampleLoopState().activePreviewPairIndex, 0);
     assert.equal(primary.currentTime, 30);
+    assert.equal(result.currentTime, 0);
+    assert.equal(primary.paused, false);
+    assert.equal(result.paused, false);
+});
+
+test('full preview loops from the beginning and keeps both videos playing', async () => {
+    const { context, loopFullPreview, setPreviewTestState } = loadPluginLogic();
+    context.document = { getElementById: () => ({ dataset: {}, setAttribute() {}, title: '' }) };
+    const primary = new FakeMediaVideo({ paused: true, currentTime: 60 });
+    const result = new FakeMediaVideo({ paused: true, currentTime: 60 });
+    setPreviewTestState({
+        resultAvailable: true,
+        primary,
+        buffer: new FakeMediaVideo(),
+        result,
+        resultBuffer: new FakeMediaVideo(),
+    });
+
+    await loopFullPreview();
+    assert.equal(primary.currentTime, 0);
     assert.equal(result.currentTime, 0);
     assert.equal(primary.paused, false);
     assert.equal(result.paused, false);
