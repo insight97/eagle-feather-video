@@ -139,6 +139,35 @@ function estimateVideo2XOutputBytes({
     return Math.round(estimatedVideoBytes + estimatedAudioBytes);
 }
 
+function validateVideo2XOutput({ source, output, scale }) {
+    const errors = [];
+    if (!(output?.sizeBytes > 0)) errors.push('輸出檔案為空');
+
+    const factor = Number(scale);
+    if (source?.width > 0 && source?.height > 0 && factor > 0) {
+        const expectedWidth = source.width * factor;
+        const expectedHeight = source.height * factor;
+        if (output?.width !== expectedWidth || output?.height !== expectedHeight) {
+            errors.push(`解析度不符，預期 ${expectedWidth}×${expectedHeight}，實際 ${output?.width || '?'}×${output?.height || '?'}`);
+        }
+    }
+
+    if (source?.durationSec > 0) {
+        if (!(output?.durationSec > 0)) {
+            errors.push('無法取得輸出影片時長');
+        } else {
+            const toleranceSec = Math.min(2, Math.max(0.5, source.durationSec * 0.001));
+            const durationDifference = Math.abs(output.durationSec - source.durationSec);
+            if (durationDifference > toleranceSec) {
+                errors.push(`時長不符，原始 ${source.durationSec.toFixed(2)} 秒，輸出 ${output.durationSec.toFixed(2)} 秒`);
+            }
+        }
+    }
+
+    if (source?.audioCodec && !output?.audioCodec) errors.push('原始影片有音訊，但輸出音訊已遺失');
+    return errors;
+}
+
 function terminateVideo2XProcessTree(child, {
     platform = process.platform,
     spawn = require('child_process').spawn,
@@ -300,10 +329,12 @@ if (typeof module !== 'undefined' && module.exports) {
         parseVideo2XProgressDetails,
         parseVideo2XVersion,
         terminateVideo2XProcessTree,
+        validateVideo2XOutput,
     };
 }
 if (typeof globalThis !== 'undefined') {
     globalThis.Video2XClient = Video2XClient;
     globalThis.estimateVideo2XOutputBytes = estimateVideo2XOutputBytes;
+    globalThis.validateVideo2XOutput = validateVideo2XOutput;
 }
 })();

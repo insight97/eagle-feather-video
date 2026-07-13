@@ -1865,6 +1865,16 @@ async function compressOneItem(item, settings, signal) {
         else await ffmpegClient.compress(processOptions);
 
         const outMeta = await ffmpegClient.probe(outPath);
+        if (video2xMode) {
+            const validationErrors = validateVideo2XOutput({
+                source: srcMeta,
+                output: outMeta,
+                scale: settings.upscaleFactor,
+            });
+            if (validationErrors.length) {
+                throw new Error(`Video2X 輸出驗證失敗：${validationErrors.join('；')}`);
+            }
+        }
         if (signal.aborted) {
             const cancelled = new Error('Compression cancelled');
             cancelled.cancelled = true;

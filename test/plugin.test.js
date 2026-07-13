@@ -21,6 +21,7 @@ const {
     parseVideo2XDevices,
     parseVideo2XVersion,
     terminateVideo2XProcessTree,
+    validateVideo2XOutput,
 } = require('../js/video2x-client');
 const {
     applyTagRules,
@@ -437,6 +438,35 @@ test('Video2X size estimates include copied audio for the full duration', () => 
         sourceAudioCodec: 'aac',
         sourceAudioBitrateKbps: null,
     }), 61_200_000);
+});
+
+test('Video2X output validation accepts matching dimensions, duration, size, and audio', () => {
+    assert.deepEqual(validateVideo2XOutput({
+        source: { width: 640, height: 360, durationSec: 60, audioCodec: 'aac' },
+        output: { width: 1280, height: 720, durationSec: 60.2, sizeBytes: 1000, audioCodec: 'aac' },
+        scale: 2,
+    }), []);
+});
+
+test('Video2X output validation reports corrupt or incomplete output details', () => {
+    assert.deepEqual(validateVideo2XOutput({
+        source: { width: 640, height: 360, durationSec: 60, audioCodec: 'aac' },
+        output: { width: 1920, height: 1080, durationSec: 57, sizeBytes: 0, audioCodec: null },
+        scale: 2,
+    }), [
+        '輸出檔案為空',
+        '解析度不符，預期 1280×720，實際 1920×1080',
+        '時長不符，原始 60.00 秒，輸出 57.00 秒',
+        '原始影片有音訊，但輸出音訊已遺失',
+    ]);
+});
+
+test('Video2X output duration validation allows at least half a second of muxing tolerance', () => {
+    assert.deepEqual(validateVideo2XOutput({
+        source: { width: 100, height: 100, durationSec: 3, audioCodec: null },
+        output: { width: 200, height: 200, durationSec: 3.49, sizeBytes: 1, audioCodec: null },
+        scale: 2,
+    }), []);
 });
 
 test('Video2X cancellation terminates the Windows process tree with a safe fallback', () => {
