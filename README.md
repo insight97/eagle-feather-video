@@ -9,7 +9,7 @@ Eagle 外掛，用 FFmpeg 批次壓縮目前在 Eagle 中選取的影片。壓�
 - 解析度、音訊位元率、preset 與自訂 FFmpeg 參數
 - NVIDIA NVENC 偵測與硬體加速
 - 可調整批次並行數，支援單項或全部取消
-- 原片／壓縮結果同步預覽、縮放、平移與六秒試壓
+- 原片／壓縮結果同步預覽、縮放、平移與三秒試壓
 - 新增或移除 Eagle 標籤
 
 ## 實驗性 Video2X AI 放大
@@ -44,8 +44,11 @@ npm test
 Eagle 會從 `manifest.json` 開啟 `index.html`。腳本載入順序如下：
 
 ```text
+boot-errors.js
+feature-flags.js
 temp-file-utils.js
 ffmpeg-client.js
+video2x-client.js
 compression-utils.js
 eagle-save-service.js
 item-state-store.js
@@ -72,7 +75,7 @@ plugin.js
 - H.264、H.265、VP9 輸出可正常新增及覆蓋回 Eagle
 - 有 NVIDIA 顯卡時測試 NVENC；無支援時確認能回退到軟體編碼
 - 多影片並行、取消選取、全部取消及重新壓縮
-- 六秒試壓連續循環、seek、縮放、左右／上下版面切換
+- 三秒試壓連續循環、seek、縮放、左右／上下版面切換
 - Eagle API 逾時、標籤重試及關閉視窗時的暫存檔清理
 
 ## 發佈

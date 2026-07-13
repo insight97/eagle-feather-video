@@ -1373,7 +1373,7 @@ function setupKeyboardShortcuts() {
 
 // ---- save / discard ----
 
-function showPreview(item, outputPath, { srcMeta, outMeta, tagRules, resultLabel }) {
+function showPreview(item, outputPath, { srcMeta, outMeta, tagRules, resultLabel, processingMode }) {
     // Re-running compression on an item that already has an unsaved or
     // already-saved result would otherwise leak the previous temp file when
     // this overwrites it.
@@ -1383,7 +1383,9 @@ function showPreview(item, outputPath, { srcMeta, outMeta, tagRules, resultLabel
     if (previousSaved) {
         void deleteTempFile(previousSaved.path);
     }
-    itemStateStore.setPending(item.id, { item, path: outputPath, srcMeta, outMeta, tagRules, resultLabel });
+    itemStateStore.setPending(item.id, {
+        item, path: outputPath, srcMeta, outMeta, tagRules, resultLabel, processingMode,
+    });
 
     getItemRow(item.id)?.classList.add('ready');
 
@@ -1406,7 +1408,7 @@ function confirmSave(itemId, mode) {
 
     const pending = itemStateStore.getPending(itemId);
     if (!pending) return Promise.resolve();
-    const { item, path: outputPath, srcMeta, outMeta, tagRules } = pending;
+    const { item, path: outputPath, srcMeta, outMeta, tagRules, resultLabel, processingMode } = pending;
 
     const operationPromise = Promise.resolve().then(async () => {
         try {
@@ -1448,7 +1450,7 @@ function confirmSave(itemId, mode) {
                 }
             } else {
                 await eagleSaveService.addFromPath(outputPath, {
-                    name: `${item.name} (compressed)`,
+                    name: buildOutputItemName(item.name, processingMode),
                     tags: updatedTags,
                     folders: item.folders || [],
                     annotation: item.annotation || '',
@@ -1460,7 +1462,7 @@ function confirmSave(itemId, mode) {
             if (!itemStateStore.resolvePending(
                 itemId,
                 pending,
-                { path: outputPath, srcMeta, outMeta },
+                { path: outputPath, srcMeta, outMeta, resultLabel, processingMode },
             )) throw new Error('待存檔結果已變更');
             // Keep the temp file around so the post-save preview remains
             // available; forceStopAllWork() deletes it when the plugin closes.
@@ -1708,7 +1710,12 @@ function startBatch(items, scopeLabel) {
     persistSettings();
 
     const wasRunning = compressionScheduler.active;
-    const jobs = itemsToCompress.map((item) => ({ item, settings: { ...settings } }));
+    const jobs = itemsToCompress.map((item) => ({
+        item,
+        settings: { ...settings },
+        concurrencyGroup: settings.processingMode === 'video2x' ? 'video2x' : null,
+        concurrencyLimit: settings.processingMode === 'video2x' ? 1 : null,
+    }));
     const concurrency = settings.processingMode === 'video2x' ? 1 : settings.concurrency;
 
     log(wasRunning
@@ -1909,6 +1916,7 @@ async function compressOneItem(item, settings, signal) {
             outMeta,
             tagRules: settings.tagRules,
             resultLabel: video2xMode ? 'AI 放大後' : '壓縮後',
+            processingMode: settings.processingMode,
         });
         outputRetainedForPreview = true;
         log(`${video2xMode ? 'AI 放大' : '壓縮'}完成，等待確認存檔: ${item.name}`);

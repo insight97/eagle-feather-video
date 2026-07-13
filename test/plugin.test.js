@@ -25,6 +25,7 @@ const {
 } = require('../js/video2x-client');
 const {
     applyTagRules,
+    buildOutputItemName,
     calculateSizeChange,
     formatBytes,
     parseTagList,
@@ -81,6 +82,35 @@ test('compression scheduler cancels selected queued and running jobs', async () 
     scheduler.cancelAll();
     await done;
     assert.equal(scheduler.active, false);
+});
+
+test('compression scheduler preserves per-group limits when global concurrency changes', async () => {
+    const gates = new Map();
+    const started = [];
+    const scheduler = new CompressionScheduler({
+        runJob: ({ item }) => {
+            started.push(item.id);
+            const gate = deferred();
+            gates.set(item.id, gate);
+            return gate.promise;
+        },
+    });
+    const aiJobs = ['ai-1', 'ai-2'].map((id) => ({
+        item: { id }, concurrencyGroup: 'video2x', concurrencyLimit: 1,
+    }));
+    const done = scheduler.enqueue(aiJobs, { concurrency: 1 });
+    await Promise.resolve();
+    scheduler.enqueue([{ item: { id: 'ffmpeg' } }], { concurrency: 4 });
+    await Promise.resolve();
+    assert.deepEqual(started, ['ai-1', 'ffmpeg']);
+    gates.get('ffmpeg').resolve();
+    await new Promise(setImmediate);
+    assert.deepEqual(started, ['ai-1', 'ffmpeg']);
+    gates.get('ai-1').resolve();
+    await new Promise(setImmediate);
+    assert.deepEqual(started, ['ai-1', 'ffmpeg', 'ai-2']);
+    gates.get('ai-2').resolve();
+    await done;
 });
 
 test('preview controller starts one sync loop and cancels its pending frame', () => {
@@ -220,6 +250,11 @@ test('tag rules remove first, then add unique tags in configured order', () => {
 test('tag equality includes order', () => {
     assert.equal(tagsEqual(['a', 'b'], ['a', 'b']), true);
     assert.equal(tagsEqual(['a', 'b'], ['b', 'a']), false);
+});
+
+test('output item names reflect compression and AI upscaling modes', () => {
+    assert.equal(buildOutputItemName('clip', 'compress'), 'clip (compressed)');
+    assert.equal(buildOutputItemName('clip', 'video2x'), 'clip (upscaled)');
 });
 
 test('size change reports savings, growth, equality, and invalid input', () => {

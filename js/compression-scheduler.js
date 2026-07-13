@@ -98,7 +98,9 @@ class CompressionScheduler {
             return;
         }
         while (this.queue.length && this.running.size < this.concurrency) {
-            const job = this.queue.shift();
+            const nextIndex = this.queue.findIndex((job) => this._canRun(job));
+            if (nextIndex === -1) break;
+            const [job] = this.queue.splice(nextIndex, 1);
             const controller = new AbortController();
             let promise;
             promise = Promise.resolve().then(() => this.runJob(job, controller.signal)).finally(() => {
@@ -106,10 +108,20 @@ class CompressionScheduler {
                 this._changed();
                 this._pump();
             });
-            this.running.set(job.item.id, { promise, controller });
+            this.running.set(job.item.id, { promise, controller, job });
         }
         this._changed();
         this._finishIfIdle();
+    }
+
+    _canRun(job) {
+        if (!job.concurrencyGroup) return true;
+        const limit = Math.max(1, Number(job.concurrencyLimit) || 1);
+        let activeInGroup = 0;
+        for (const task of this.running.values()) {
+            if (task.job.concurrencyGroup === job.concurrencyGroup) activeInGroup++;
+        }
+        return activeInGroup < limit;
     }
 
     _finishIfIdle() {

@@ -45,7 +45,18 @@ function tagsEqual(left, right) {
     return left.length === right.length && left.every((tag, index) => tag === right[index]);
 }
 
-const compressionUtils = { applyTagRules, calculateSizeChange, formatBytes, parseTagList, tagsEqual };
+function buildOutputItemName(name, processingMode) {
+    return `${name} (${processingMode === 'video2x' ? 'upscaled' : 'compressed'})`;
+}
+
+const compressionUtils = {
+    applyTagRules,
+    buildOutputItemName,
+    calculateSizeChange,
+    formatBytes,
+    parseTagList,
+    tagsEqual,
+};
 if (typeof module !== 'undefined' && module.exports) module.exports = compressionUtils;
 if (typeof globalThis !== 'undefined') Object.assign(globalThis, compressionUtils);
 })();
