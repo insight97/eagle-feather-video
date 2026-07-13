@@ -258,6 +258,7 @@ class FFmpegClient {
             durationSec,
             width: videoStream ? parseInt(videoStream.width, 10) : null,
             height: videoStream ? parseInt(videoStream.height, 10) : null,
+            frameRate: parseFrameRate(videoStream?.avg_frame_rate) || parseFrameRate(videoStream?.r_frame_rate) || null,
             videoCodec: videoStream?.codec_name || null,
             audioCodec: audioStream?.codec_name || null,
             audioBitrateKbps: audioBitRate > 0 ? Math.round(audioBitRate / 1000) : null,
@@ -457,6 +458,56 @@ class FFmpegClient {
             await deleteFfmpegTempFile(samplePath);
             throw err;
         }
+    }
+
+    async extractFrames({ inputPath, outputPattern, durationSec, signal, onProgress }) {
+        const { ffmpeg } = await this.getPaths();
+        const args = [
+            '-y', '-i', inputPath,
+            '-map', '0:v:0', '-an',
+            '-vsync', '0', '-start_number', '0',
+            '-progress', 'pipe:1', '-nostats',
+            outputPattern,
+        ];
+        await this._spawnFfmpeg(ffmpeg, args, { durationSec, signal, onProgress });
+    }
+
+    async encodeUpscaledFrames({
+        framesPattern,
+        sourceInputPath,
+        outputPath,
+        settings,
+        frameRate,
+        durationSec,
+        sourceAudioCodec,
+        sourceAudioBitrateKbps,
+        signal,
+        onProgress,
+    }) {
+        if (!(frameRate > 0)) throw new Error('無法取得影片 FPS，不能重新組合 AI 放大影格');
+        const { ffmpeg } = await this.getPaths();
+        const baseArgs = this.buildArgs(settings, {
+            inputPath: framesPattern,
+            outputPath,
+            durationSec,
+            sourceAudioCodec,
+            sourceAudioBitrateKbps,
+        });
+        // Reuse the normal output codec/quality/audio builder, replacing its
+        // single video input with an image sequence plus the original media
+        // as a second (audio) input.
+        const outputOptions = baseArgs.slice(6, -1);
+        const args = [
+            '-y',
+            '-framerate', String(frameRate), '-start_number', '0', '-i', framesPattern,
+            '-i', sourceInputPath,
+            '-map', '0:v:0', '-map', '1:a:0?',
+            '-progress', 'pipe:1', '-nostats',
+            ...outputOptions,
+            '-pix_fmt', 'yuv420p',
+            outputPath,
+        ];
+        await this._spawnFfmpeg(ffmpeg, args, { durationSec, signal, onProgress });
     }
 
     // Encodes a short sample clip (not the whole video) with the current

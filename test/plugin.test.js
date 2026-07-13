@@ -30,6 +30,12 @@ const {
     validateVideo2XOutput,
 } = require('../js/video2x-client');
 const {
+    buildRealEsrganNcnnArgs,
+    defaultRealEsrganNcnnPath,
+    detectInstalledNcnnModels,
+    parseRealEsrganNcnnProgress,
+} = require('../js/realesrgan-ncnn-client');
+const {
     applyTagRules,
     buildOutputItemName,
     calculateSizeChange,
@@ -264,6 +270,37 @@ test('tag equality includes order', () => {
 test('output item names reflect compression and AI upscaling modes', () => {
     assert.equal(buildOutputItemName('clip', 'compress'), 'clip (compressed)');
     assert.equal(buildOutputItemName('clip', 'video2x'), 'clip (upscaled)');
+    assert.equal(buildOutputItemName('clip', 'realesrgan-ncnn'), 'clip (upscaled)');
+});
+
+test('Real-ESRGAN NCNN discovers its standard Windows install and complete model pair', () => {
+    assert.equal(defaultRealEsrganNcnnPath({
+        platform: 'win32', env: { LOCALAPPDATA: 'C:/Users/Test/AppData/Local' }, path: path.win32,
+    }), 'C:\\Users\\Test\\AppData\\Local\\Programs\\realesrgan-ncnn-vulkan\\realesrgan-ncnn-vulkan.exe');
+    assert.equal(defaultRealEsrganNcnnPath({ platform: 'linux', env: {}, path }), null);
+    assert.deepEqual(detectInstalledNcnnModels([
+        'Photo-Small-W2xEX.param', 'Photo-Small-W2xEX.bin', 'unrelated.bin',
+    ]), { 'Photo-Small-W2xEX': 2 });
+    assert.deepEqual(detectInstalledNcnnModels(['Photo-Small-W2xEX.param']), {});
+});
+
+test('Real-ESRGAN NCNN args select Photo-Small-W2xEX at its native 2x scale', () => {
+    assert.deepEqual(buildRealEsrganNcnnArgs({
+        ncnnModel: 'Photo-Small-W2xEX', upscaleFactor: 2,
+    }, {
+        inputDirectory: 'in', outputDirectory: 'out', modelDirectory: 'models',
+    }), [
+        '-i', 'in', '-o', 'out', '-m', 'models', '-n', 'Photo-Small-W2xEX',
+        '-s', '2', '-f', 'png', '-v',
+    ]);
+    assert.throws(() => buildRealEsrganNcnnArgs({
+        ncnnModel: 'Photo-Small-W2xEX', upscaleFactor: 4,
+    }, { inputDirectory: 'in', outputDirectory: 'out', modelDirectory: 'models' }), /only supports 2x/);
+});
+
+test('Real-ESRGAN NCNN progress combines completed frames and current tile progress', () => {
+    assert.equal(parseRealEsrganNcnnProgress('50.00%', { completedFrames: 2, totalFrames: 4 }), 62.5);
+    assert.equal(parseRealEsrganNcnnProgress('100.00%', { completedFrames: 4, totalFrames: 4 }), 100);
 });
 
 test('size change reports savings, growth, equality, and invalid input', () => {
@@ -435,23 +472,23 @@ test('all renderer scripts load in index order inside one browser global scope',
     assert.deepEqual(registeredWindowEvents, ['error', 'unhandledrejection']);
 });
 
-test('processing mode UI keeps Video2X and compression-only controls explicitly separated', () => {
+test('processing mode UI keeps AI engines and compression-only controls explicitly separated', () => {
     const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
     const source = fs.readFileSync(path.join(__dirname, '..', 'js', 'plugin.js'), 'utf8');
     for (const id of [
-        'video2x-settings-title', 'upscale-factor-field', 'upscale-scale-field',
+        'video2x-settings-title', 'upscale-factor-field', 'ncnn-model-field', 'upscale-scale-field',
         'compression-settings-title', 'resolution-field', 'size-mode-field',
         'concurrency-field', 'audio-field', 'custom-args-field',
     ]) {
         assert.match(html, new RegExp(`id="${id}"`), id);
     }
     for (const id of ['size-mode-field', 'concurrency-field', 'audio-field', 'custom-args-field']) {
-        assert.match(source, new RegExp(`getElementById\\('${id}'\\)\\.hidden = video2xMode`), id);
+        assert.match(source, new RegExp(`getElementById\\('${id}'\\)\\.hidden = aiMode`), id);
     }
     assert.match(source, /getElementById\('resolution-field'\)\.hidden = false/);
-    assert.match(source, /getElementById\('resolution-original-option'\)\.textContent = video2xMode \? '沒有上限' : '保持原始'/);
-    assert.match(source, /getElementById\('video2x-settings-title'\)\.hidden = !video2xMode/);
-    assert.match(source, /getElementById\('compression-settings-title'\)\.hidden = video2xMode/);
+    assert.match(source, /getElementById\('resolution-original-option'\)\.textContent = aiMode \? '沒有上限' : '保持原始'/);
+    assert.match(source, /getElementById\('video2x-settings-title'\)\.hidden = !aiMode/);
+    assert.match(source, /getElementById\('compression-settings-title'\)\.hidden = aiMode/);
 });
 
 test('Video2X progress parser accepts terminal progress output', () => {

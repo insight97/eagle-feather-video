@@ -46,7 +46,8 @@ function tagsEqual(left, right) {
 }
 
 function buildOutputItemName(name, processingMode) {
-    return `${name} (${processingMode === 'video2x' ? 'upscaled' : 'compressed'})`;
+    const upscaled = processingMode === 'video2x' || processingMode === 'realesrgan-ncnn';
+    return `${name} (${upscaled ? 'upscaled' : 'compressed'})`;
 }
 
 const compressionUtils = {

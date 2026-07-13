@@ -25,6 +25,7 @@ const BrowserScheduler = Object.freeze({
 
 const ffmpegClient = new FFmpegClient();
 const video2xClient = FEATURES.video2xUpscale ? new Video2XClient() : null;
+const ncnnClient = FEATURES.realEsrganNcnnUpscale ? new RealEsrganNcnnClient() : null;
 const eagleSaveService = new EagleSaveService(eagle);
 const itemStateStore = new ItemStateStore();
 const activeTempCleanupPromises = new Set();
@@ -32,6 +33,8 @@ const activeTempCleanupPromises = new Set();
 let ffmpegReady = false;
 let video2xReady = false;
 let video2xCapabilities = null;
+let ncnnReady = false;
+let ncnnCapabilities = null;
 let selectedItems = [];
 let currentEstimateAbortController = null;
 let activeEstimatePromise = null;
@@ -73,6 +76,10 @@ function fileUrlFor(localPath) {
 
 function clamp(value, min, max) {
     return Math.min(max, Math.max(min, value));
+}
+
+function isAiProcessingMode(mode) {
+    return mode === 'video2x' || mode === 'realesrgan-ncnn';
 }
 
 function trackTempCleanup(promise) {
@@ -363,6 +370,23 @@ async function checkVideo2X() {
     updateStartButtonState();
 }
 
+async function checkNcnn() {
+    if (!FEATURES.realEsrganNcnnUpscale || !ncnnClient) return;
+    const status = document.getElementById('ncnn-status');
+    status.textContent = '檢查 Real-ESRGAN NCNN 與模型中...';
+    ncnnCapabilities = await ncnnClient.probeCapabilities();
+    ncnnReady = ncnnCapabilities.ready;
+    if (ncnnReady) {
+        status.textContent = '✓ Real-ESRGAN NCNN · Photo-Small-W2xEX 2× 可用';
+        status.title = '';
+    } else {
+        status.textContent = `✕ ${ncnnCapabilities.errors.join('；')}`;
+        status.title = '請安裝至 %LOCALAPPDATA%\\Programs\\realesrgan-ncnn-vulkan，並將模型放入 models 資料夾';
+    }
+    status.classList.toggle('unavailable', !ncnnReady);
+    updateStartButtonState();
+}
+
 function updateVideo2XModelOptions() {
     const modelSelect = document.getElementById('video2x-model-select');
     const models = video2xCapabilities?.models || {};
@@ -421,9 +445,11 @@ async function detectAndApplyNvenc() {
 // Shared readiness gate for both compression scopes. Item-specific pending
 // and saving state is handled separately by canCompressItem().
 function canStart() {
-    const video2xMode = FEATURES.video2xUpscale
-        && document.getElementById('processing-mode-select')?.value === 'video2x';
-    return ffmpegReady && (!video2xMode || video2xReady)
+    const processingMode = document.getElementById('processing-mode-select')?.value;
+    const engineReady = processingMode === 'video2x'
+        ? video2xReady
+        : processingMode === 'realesrgan-ncnn' ? ncnnReady : true;
+    return ffmpegReady && engineReady
         && !currentEstimateAbortController && !compressionScheduler.cancelling;
 }
 
@@ -1020,14 +1046,13 @@ function discardCurrentSample() {
 
 function updateSampleButtonState() {
     const button = document.getElementById('estimate-size-button');
-    const video2xMode = FEATURES.video2xUpscale
-        && document.getElementById('processing-mode-select')?.value === 'video2x';
+    const aiMode = isAiProcessingMode(document.getElementById('processing-mode-select')?.value);
     if (currentEstimateAbortController) {
-        button.textContent = video2xMode ? '取消 AI 測試' : '取消測試壓縮';
+        button.textContent = aiMode ? '取消 AI 測試' : '取消測試壓縮';
     } else {
         button.textContent = previewMode === 'sample'
             ? '結束測試比對'
-            : video2xMode ? '測試 AI 放大' : '測試壓縮';
+            : aiMode ? '測試 AI 放大' : '測試壓縮';
     }
     button.disabled = false;
 }
@@ -1582,6 +1607,7 @@ function handleDiscardClick(itemId) {
 const SETTINGS_FIELDS = [
     ['processingMode', 'processing-mode-select'],
     ['video2xModel', 'video2x-model-select'],
+    ['ncnnModel', 'ncnn-model-select'],
     ['upscaleFactor', 'upscale-factor-select'],
     ['format', 'format-select'],
     ['crf', 'crf-range'],
@@ -1605,7 +1631,8 @@ function readSettingsSnapshot() {
         settings[key] = NUMERIC_SETTINGS_FIELDS.has(key) ? (parseFloat(raw) || null) : raw;
     }
     settings.audioBitrateKbps = settings.audioBitrateKbps || 128;
-    if (!FEATURES.video2xUpscale) settings.processingMode = 'compress';
+    if (settings.processingMode === 'video2x' && !FEATURES.video2xUpscale) settings.processingMode = 'compress';
+    if (settings.processingMode === 'realesrgan-ncnn' && !FEATURES.realEsrganNcnnUpscale) settings.processingMode = 'compress';
     settings.concurrency = clamp(Math.round(settings.concurrency || 1), 1, 8);
     settings.sizeMode = document.querySelector('input[name="size-mode"]:checked').value;
     settings.hwAccel = document.getElementById('hwaccel-checkbox').checked ? 'nvenc' : 'none';
@@ -1648,51 +1675,59 @@ function restoreSettings() {
 function updateConditionalFieldVisibility() {
     const video2xMode = FEATURES.video2xUpscale
         && document.getElementById('processing-mode-select').value === 'video2x';
+    const ncnnMode = FEATURES.realEsrganNcnnUpscale
+        && document.getElementById('processing-mode-select').value === 'realesrgan-ncnn';
+    const aiMode = video2xMode || ncnnMode;
     document.getElementById('upscale-factor-field').hidden = !video2xMode;
-    document.getElementById('upscale-scale-field').hidden = !video2xMode;
-    document.getElementById('video2x-settings-title').hidden = !video2xMode;
-    document.getElementById('compression-settings-title').hidden = video2xMode;
+    document.getElementById('ncnn-model-field').hidden = !ncnnMode;
+    document.getElementById('upscale-scale-field').hidden = !aiMode;
+    document.getElementById('upscale-factor-select').disabled = ncnnMode;
+    if (ncnnMode) document.getElementById('upscale-factor-select').value = '2';
+    document.getElementById('video2x-settings-title').hidden = !aiMode;
+    document.getElementById('compression-settings-title').hidden = aiMode;
+    document.getElementById('video2x-status').hidden = !video2xMode;
+    document.getElementById('ncnn-status').hidden = !ncnnMode;
     const sizeMode = document.querySelector('input[name="size-mode"]:checked').value;
-    document.getElementById('target-size-field').hidden = video2xMode || sizeMode !== 'target-size';
+    document.getElementById('target-size-field').hidden = aiMode || sizeMode !== 'target-size';
 
     const resolution = document.getElementById('resolution-select').value;
     document.getElementById('resolution-field').hidden = false;
     document.getElementById('custom-resolution-field').hidden = resolution !== 'custom';
-    document.getElementById('resolution-label').textContent = video2xMode ? '輸出大小上限' : '解析度上限';
-    document.getElementById('resolution-original-option').textContent = video2xMode ? '沒有上限' : '保持原始';
-    document.getElementById('resolution-hint').textContent = video2xMode
+    document.getElementById('resolution-label').textContent = aiMode ? '輸出大小上限' : '解析度上限';
+    document.getElementById('resolution-original-option').textContent = aiMode ? '沒有上限' : '保持原始';
+    document.getElementById('resolution-hint').textContent = aiMode
         ? 'AI 會先依模型倍率放大；若結果超過此上限，再等比例縮小。'
         : '';
 
     const audioMode = document.getElementById('audio-select').value;
-    document.getElementById('audio-field').hidden = video2xMode;
-    document.getElementById('audio-bitrate-field').hidden = video2xMode || audioMode !== 'bitrate';
-    document.getElementById('size-mode-field').hidden = video2xMode;
-    document.getElementById('concurrency-field').hidden = video2xMode;
-    document.getElementById('custom-args-field').hidden = video2xMode;
+    document.getElementById('audio-field').hidden = aiMode;
+    document.getElementById('audio-bitrate-field').hidden = aiMode || audioMode !== 'bitrate';
+    document.getElementById('size-mode-field').hidden = aiMode;
+    document.getElementById('concurrency-field').hidden = aiMode;
+    document.getElementById('custom-args-field').hidden = aiMode;
 
     // NVENC doesn't encode VP9 -- hide the option rather than let it silently
     // no-op (buildArgs() already ignores it defensively for this format too).
     const format = document.getElementById('format-select').value;
     document.getElementById('hwaccel-field').hidden = format === 'webm-vp9';
     const nvencOutput = document.getElementById('hwaccel-checkbox').checked && format !== 'webm-vp9';
-    document.getElementById('quality-field').hidden = !video2xMode && sizeMode === 'target-size';
-    document.getElementById('quality-label').textContent = video2xMode
+    document.getElementById('quality-field').hidden = !aiMode && sizeMode === 'target-size';
+    document.getElementById('quality-label').textContent = aiMode
         ? `輸出畫質（${nvencOutput ? 'NVENC CQ' : 'CRF'}）`
         : '畫質';
-    document.getElementById('hwaccel-label').textContent = video2xMode
+    document.getElementById('hwaccel-label').textContent = aiMode
         ? '最終影片使用 NVIDIA 編碼（NVENC）'
         : '使用 NVIDIA 顯卡加速（NVENC）';
-    document.getElementById('sample-test-hint').textContent = video2xMode
+    document.getElementById('sample-test-hint').textContent = aiMode
         ? '從目前播放位置擷取 3 秒片段進行 AI 放大；可查看進度並隨時取消。'
         : '從目前播放位置擷取 3 秒片段，測試壓縮畫質並預估輸出大小。結果可能因影片內容而有差異。';
 
     document.getElementById('resolution-select').disabled = false;
-    document.querySelectorAll('input[name="size-mode"]').forEach((el) => { el.disabled = video2xMode; });
-    document.getElementById('audio-select').disabled = video2xMode;
-    document.getElementById('concurrency-input').disabled = video2xMode;
-    document.getElementById('start-button').textContent = video2xMode ? 'AI 放大全部' : '壓縮全部';
-    document.getElementById('start-selected-button').textContent = video2xMode ? 'AI 放大選取影片' : '壓縮選取影片';
+    document.querySelectorAll('input[name="size-mode"]').forEach((el) => { el.disabled = aiMode; });
+    document.getElementById('audio-select').disabled = aiMode;
+    document.getElementById('concurrency-input').disabled = aiMode;
+    document.getElementById('start-button').textContent = aiMode ? 'AI 放大全部' : '壓縮全部';
+    document.getElementById('start-selected-button').textContent = aiMode ? 'AI 放大選取影片' : '壓縮選取影片';
     document.getElementById('estimate-size-button').hidden = false;
     updateSampleButtonState();
 }
@@ -1733,6 +1768,13 @@ function validateSettingsOrGetError(settings) {
         if (!availableScales.includes(settings.upscaleFactor)) return '所選 AI 模型不支援這個放大倍率';
         return null;
     }
+    if (settings.processingMode === 'realesrgan-ncnn') {
+        if (!FEATURES.realEsrganNcnnUpscale) return 'Real-ESRGAN NCNN 功能目前未啟用';
+        if (!ncnnReady) return '找不到 Real-ESRGAN NCNN CLI 或 Photo-Small-W2xEX 模型';
+        const scale = ncnnCapabilities?.models?.[settings.ncnnModel];
+        if (scale !== settings.upscaleFactor) return '所選 NCNN 模型不支援這個放大倍率';
+        return null;
+    }
     if (settings.sizeMode === 'target-size' && !(settings.targetSizeMB > 0)) return '請填寫大於 0 的目標檔案大小';
     if (settings.audioMode === 'bitrate' && !(settings.audioBitrateKbps >= 32)) return '音訊位元率至少需要 32 kbps';
     return null;
@@ -1758,13 +1800,13 @@ function startBatch(items, scopeLabel) {
     const jobs = itemsToCompress.map((item) => ({
         item,
         settings: { ...settings },
-        exclusive: settings.processingMode === 'video2x',
+        exclusive: isAiProcessingMode(settings.processingMode),
     }));
-    const concurrency = settings.processingMode === 'video2x' ? 1 : settings.concurrency;
+    const concurrency = isAiProcessingMode(settings.processingMode) ? 1 : settings.concurrency;
 
     log(wasRunning
         ? `已加入壓縮佇列：${itemsToCompress.length} 支影片（等待 ${compressionScheduler.pendingCount + jobs.length} 支）`
-        : settings.processingMode === 'video2x'
+        : isAiProcessingMode(settings.processingMode)
             ? `開始 AI 放大${scopeLabel}：${itemsToCompress.length} 支影片`
             : concurrency > 1
                 ? `開始壓縮${scopeLabel}：${itemsToCompress.length} 支影片（同時處理 ${concurrency} 支）`
@@ -1796,7 +1838,9 @@ async function estimateActiveItemSize() {
     }
 
     const video2xMode = settings.processingMode === 'video2x';
-    setEstimateResult(item.id, video2xMode ? '擷取 3 秒片段並進行 AI 放大...' : '取樣預估中...（擷取片段試壓）');
+    const ncnnMode = settings.processingMode === 'realesrgan-ncnn';
+    const aiMode = video2xMode || ncnnMode;
+    setEstimateResult(item.id, aiMode ? '擷取 3 秒片段並進行 AI 放大...' : '取樣預估中...（擷取片段試壓）');
     currentEstimateAbortController = new AbortController();
     updateSampleButtonState();
     updateStartButtonState();
@@ -1814,9 +1858,10 @@ async function estimateActiveItemSize() {
             sourceAudioBitrateKbps: srcMeta.audioBitrateKbps,
             sourceWidth: srcMeta.width,
             sourceHeight: srcMeta.height,
+            sourceFrameRate: srcMeta.frameRate,
             sampleStart: sampleStartRequested,
             signal: currentEstimateAbortController.signal,
-            onProgress: video2xMode
+            onProgress: aiMode
                 ? (progress) => setEstimateResult(item.id, video2xProgressText('AI 測試放大中', progress))
                 : undefined,
             onResizeProgress: video2xMode
@@ -1825,7 +1870,9 @@ async function estimateActiveItemSize() {
         };
         const result = video2xMode
             ? await estimateVideo2XSample(sharedOptions)
-            : await ffmpegClient.estimateOutputSize(sharedOptions);
+            : ncnnMode
+                ? await estimateNcnnSample(sharedOptions)
+                : await ffmpegClient.estimateOutputSize(sharedOptions);
 
         // The size estimate describes the extrapolated full video. Probe the
         // actual sample separately so its caption can show its own dimensions,
@@ -1944,6 +1991,114 @@ async function estimateVideo2XSample({
     }
 }
 
+async function upscaleNcnnVideo({
+    inputPath,
+    outputPath,
+    settings,
+    durationSec,
+    frameRate,
+    sourceAudioCodec,
+    sourceAudioBitrateKbps,
+    signal,
+    onProgress,
+}) {
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+    const workDirectory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'eagle-compress-ncnn-'));
+    const inputDirectory = path.join(workDirectory, 'input');
+    const outputDirectory = path.join(workDirectory, 'output');
+    await Promise.all([
+        fs.promises.mkdir(inputDirectory),
+        fs.promises.mkdir(outputDirectory),
+    ]);
+    const inputPattern = path.join(inputDirectory, 'frame%08d.png');
+    const outputPattern = path.join(outputDirectory, 'frame%08d.png');
+    try {
+        await ffmpegClient.extractFrames({
+            inputPath,
+            outputPattern: inputPattern,
+            durationSec,
+            signal,
+            onProgress: (progress) => onProgress?.({ ...progress, percent: progress.percent * 0.1, phase: 'extract' }),
+        });
+        await ncnnClient.upscaleFrames({
+            inputDirectory,
+            outputDirectory,
+            settings,
+            signal,
+            onProgress: (progress) => onProgress?.({ ...progress, percent: 10 + progress.percent * 0.8, phase: 'upscale' }),
+        });
+        await ffmpegClient.encodeUpscaledFrames({
+            framesPattern: outputPattern,
+            sourceInputPath: inputPath,
+            outputPath,
+            settings: video2xResizeSettings(settings),
+            frameRate,
+            durationSec,
+            sourceAudioCodec,
+            sourceAudioBitrateKbps,
+            signal,
+            onProgress: (progress) => onProgress?.({ ...progress, percent: 90 + progress.percent * 0.1, phase: 'encode' }),
+        });
+    } finally {
+        await fs.promises.rm(workDirectory, { recursive: true, force: true }).catch(() => {});
+    }
+}
+
+async function estimateNcnnSample({
+    inputPath,
+    settings,
+    durationSec,
+    sourceAudioCodec,
+    sourceAudioBitrateKbps,
+    sourceFrameRate,
+    sampleStart,
+    signal,
+    onProgress,
+}) {
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+    const sourceSample = await ffmpegClient.extractVideoSample({
+        inputPath, durationSec, sampleStart, signal,
+    });
+    const profile = FFMPEG_FORMAT_PROFILES[settings.format];
+    const samplePath = path.join(os.tmpdir(), `eagle-compress-ncnn-sample-${Date.now()}-${Math.random().toString(36).slice(2)}.${profile.container}`);
+    let completed = false;
+    try {
+        await upscaleNcnnVideo({
+            inputPath: sourceSample.samplePath,
+            outputPath: samplePath,
+            settings,
+            durationSec: sourceSample.sampleDurationSec,
+            frameRate: sourceFrameRate,
+            sourceAudioCodec: null,
+            sourceAudioBitrateKbps: null,
+            signal,
+            onProgress,
+        });
+        const sampleBytes = fs.statSync(samplePath).size;
+        completed = true;
+        return {
+            estimatedBytes: estimateVideo2XOutputBytes({
+                sampleBytes,
+                sampleDurationSec: sourceSample.sampleDurationSec,
+                fullDurationSec: durationSec,
+                sourceAudioCodec,
+                sourceAudioBitrateKbps,
+            }),
+            samplePath,
+            sampleStart: sourceSample.sampleStart,
+            sampleDurationSec: sourceSample.sampleDurationSec,
+            hasAudio: false,
+        };
+    } finally {
+        await deleteTempFile(sourceSample.samplePath);
+        if (!completed) await deleteTempFile(samplePath);
+    }
+}
+
 function video2xResizeSettings(settings) {
     return {
         ...settings,
@@ -1971,20 +2126,23 @@ async function compressOneItem(item, settings, signal) {
 
     try {
         const video2xMode = settings.processingMode === 'video2x';
-        log(`${video2xMode ? '開始 AI 放大' : '開始壓縮'}: ${item.name}`);
+        const ncnnMode = settings.processingMode === 'realesrgan-ncnn';
+        const aiMode = video2xMode || ncnnMode;
+        log(`${aiMode ? '開始 AI 放大' : '開始壓縮'}: ${item.name}`);
         setItemStatus(item.id, '分析中...');
         const srcMeta = await probeOriginal(item);
 
         outPath = path.join(os.tmpdir(), `eagle-compress-${Date.now()}-${item.id}.${FFMPEG_FORMAT_PROFILES[settings.format].container}`);
 
-        setItemStatus(item.id, video2xMode ? 'AI 放大中...' : '壓縮中 0%');
+        setItemStatus(item.id, aiMode ? 'AI 放大中...' : '壓縮中 0%');
         // See estimateVideo2XSample(): RealESRGAN ignores Video2X's nominal
         // width/height options, so an over-limit result needs a post-pass.
-        const nativeMeta = video2xMode ? {
+        const nativeMeta = aiMode ? {
             width: srcMeta.width * settings.upscaleFactor,
             height: srcMeta.height * settings.upscaleFactor,
         } : null;
-        const resizeVideo2XOutput = video2xMode && shouldApplyResolutionLimit(settings, nativeMeta);
+        const resizeAiOutput = aiMode && shouldApplyResolutionLimit(settings, nativeMeta);
+        const resizeVideo2XOutput = video2xMode && resizeAiOutput;
         if (resizeVideo2XOutput) {
             video2xNativePath = path.join(os.tmpdir(), `eagle-compress-video2x-native-${Date.now()}-${item.id}.${FFMPEG_FORMAT_PROFILES[settings.format].container}`);
         }
@@ -1996,7 +2154,7 @@ async function compressOneItem(item, settings, signal) {
             sourceAudioCodec: srcMeta.audioCodec,
             sourceAudioBitrateKbps: srcMeta.audioBitrateKbps,
             signal,
-            onProgress: (progress) => setItemStatus(item.id, video2xMode
+            onProgress: (progress) => setItemStatus(item.id, aiMode
                 ? video2xProgressText('AI 放大中', progress)
                 : `壓縮中 ${progress.percent.toFixed(0)}%`),
         };
@@ -2012,20 +2170,25 @@ async function compressOneItem(item, settings, signal) {
                     onProgress: (progress) => setItemStatus(item.id, `調整輸出大小中 ${progress.percent.toFixed(0)}%`),
                 });
             }
+        } else if (ncnnMode) {
+            await upscaleNcnnVideo({
+                ...processOptions,
+                frameRate: srcMeta.frameRate,
+            });
         } else await ffmpegClient.compress(processOptions);
 
         const outMeta = await ffmpegClient.probe(outPath);
-        if (video2xMode) {
+        if (aiMode) {
             const validationErrors = validateVideo2XOutput({
                 source: srcMeta,
                 output: outMeta,
-                scale: resizeVideo2XOutput ? null : settings.upscaleFactor,
+                scale: resizeAiOutput ? null : settings.upscaleFactor,
             });
             if (shouldApplyResolutionLimit(settings, outMeta)) {
                 validationErrors.push('輸出尺寸仍超過所選上限');
             }
             if (validationErrors.length) {
-                throw new Error(`Video2X 輸出驗證失敗：${validationErrors.join('；')}`);
+                throw new Error(`AI 放大輸出驗證失敗：${validationErrors.join('；')}`);
             }
         }
         if (signal.aborted) {
@@ -2037,11 +2200,11 @@ async function compressOneItem(item, settings, signal) {
             srcMeta: { ...srcMeta, sizeBytes: item.size },
             outMeta,
             tagRules: settings.tagRules,
-            resultLabel: video2xMode ? 'AI 放大後' : '壓縮後',
+            resultLabel: aiMode ? 'AI 放大後' : '壓縮後',
             processingMode: settings.processingMode,
         });
         outputRetainedForPreview = true;
-        log(`${video2xMode ? 'AI 放大' : '壓縮'}完成，等待確認存檔: ${item.name}`);
+        log(`${aiMode ? 'AI 放大' : '壓縮'}完成，等待確認存檔: ${item.name}`);
     } catch (err) {
         if (err.cancelled) {
             setItemStatus(item.id, '已取消，可調整參數後重新壓縮', 'error');
@@ -2165,6 +2328,7 @@ function setupCompressionEvents() {
     });
     document.getElementById('crf-range').addEventListener('input', updateCrfValueLabel);
     document.getElementById('processing-mode-select').addEventListener('change', () => {
+        if (document.getElementById('processing-mode-select').value === 'video2x') updateVideo2XScaleOptions();
         updateConditionalFieldVisibility();
         updateStartButtonState();
     });
@@ -2223,7 +2387,7 @@ eagle.onPluginCreate(async (plugin) => {
     ]);
     activatePreviewPair(previewController.pairs[0]);
     allPreviewVideos().forEach(trackPresentedVideoFrames);
-    document.getElementById('video2x-feature').hidden = !FEATURES.video2xUpscale;
+    document.getElementById('video2x-feature').hidden = !FEATURES.video2xUpscale && !FEATURES.realEsrganNcnnUpscale;
     restorePanelWidths();
     restoreSettings();
     updateCrfValueLabel();
@@ -2379,7 +2543,7 @@ eagle.onPluginCreate(async (plugin) => {
 
     // Independent: one reads the current Eagle selection, the other checks
     // the FFmpeg dependency plugin -- no reason to pay their latency serially.
-    await Promise.all([loadSelectedItems(), checkFfmpeg(), checkVideo2X()]);
+    await Promise.all([loadSelectedItems(), checkFfmpeg(), checkVideo2X(), checkNcnn()]);
     // NVENC detection needs a working ffmpeg binary to test against.
     if (ffmpegReady) await detectAndApplyNvenc();
     globalThis.__EAGLE_COMPRESS_BOOTED__ = true;

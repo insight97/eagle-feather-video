@@ -125,8 +125,10 @@
                     <select id="processing-mode-select">
                         <option value="compress">一般壓縮（FFmpeg）</option>
                         <option value="video2x">AI 放大（Video2X）</option>
+                        <option value="realesrgan-ncnn">AI 放大（NCNN）</option>
                     </select>
                     <p class="hint" id="video2x-status" aria-live="polite"></p>
+                    <p class="hint" id="ncnn-status" aria-live="polite" hidden></p>
                 </div>
 
                 <div class="settings-section-title" id="video2x-settings-title" hidden>AI 模型設定</div>
@@ -139,6 +141,14 @@
                         <option value="realesrgan-plus">RealESRGAN Plus（真人／一般影片）</option>
                     </select>
                     <p class="hint" id="video2x-model-hint"></p>
+                </div>
+
+                <div class="field" id="ncnn-model-field" hidden>
+                    <label for="ncnn-model-select">AI 放大模型</label>
+                    <select id="ncnn-model-select">
+                        <option value="Photo-Small-W2xEX">Photo-Small-W2xEX（真人／攝影，快速）</option>
+                    </select>
+                    <p class="hint">使用 Real-ESRGAN NCNN Vulkan 引擎，目前此模型固定放大 2×。</p>
                 </div>
 
                 <div class="field" id="upscale-scale-field" hidden>
@@ -304,6 +314,7 @@
     <script src="js/temp-file-utils.js"></script>
     <script src="js/ffmpeg-client.js"></script>
     <script src="js/video2x-client.js"></script>
+    <script src="js/realesrgan-ncnn-client.js"></script>
     <script src="js/compression-utils.js"></script>
     <script src="js/eagle-save-service.js"></script>
     <script src="js/item-state-store.js"></script>
