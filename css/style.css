@@ -223,6 +223,17 @@ html, body {
     gap: 16px;
 }
 
+.settings-section-title {
+    margin: 2px 0 -6px;
+    padding-bottom: 5px;
+    color: #aaa;
+    border-bottom: 1px solid #3f3f3f;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+}
+
 #middle-panel {
     flex: 1 1 auto;
     min-width: 240px;

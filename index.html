@@ -124,10 +124,12 @@
                     <label for="processing-mode-select">處理方式</label>
                     <select id="processing-mode-select">
                         <option value="compress">一般壓縮（FFmpeg）</option>
-                        <option value="video2x">AI 動畫放大（Video2X AnimeVideo-v3）</option>
+                        <option value="video2x">AI 放大（Video2X）</option>
                     </select>
                     <p class="hint" id="video2x-status" aria-live="polite"></p>
                 </div>
+
+                <div class="settings-section-title" id="video2x-settings-title" hidden>AI 模型設定</div>
 
                 <div class="field" id="upscale-factor-field" hidden>
                     <label for="video2x-model-select">AI 放大模型</label>
@@ -136,6 +138,7 @@
                         <option value="realesrgan-plus-anime">RealESRGAN Plus Anime（動畫細節）</option>
                         <option value="realesrgan-plus">RealESRGAN Plus（真人／一般影片）</option>
                     </select>
+                    <p class="hint" id="video2x-model-hint"></p>
                 </div>
 
                 <div class="field" id="upscale-scale-field" hidden>
@@ -148,7 +151,9 @@
                     <p class="hint">可用倍率依已安裝模型自動限制；AI 模式固定保留原音訊，且一次只處理一支影片。勾選 NVENC 時，最終 H.264/H.265 編碼也會使用 NVIDIA GPU。</p>
                 </div>
 
-                <div class="field">
+                <div class="settings-section-title" id="output-settings-title">輸出設定</div>
+
+                <div class="field" id="format-field">
                     <label for="format-select">輸出格式</label>
                     <select id="format-select">
                         <option value="mp4-h264">MP4（H.264，相容性最好）</option>
@@ -158,12 +163,12 @@
                 </div>
 
                 <div class="field" id="hwaccel-field">
-                    <label class="checkbox-label"><input type="checkbox" id="hwaccel-checkbox" /> 使用 NVIDIA 顯卡加速 (NVENC)</label>
+                    <label class="checkbox-label"><input type="checkbox" id="hwaccel-checkbox" /> <span id="hwaccel-label">使用 NVIDIA 顯卡加速 (NVENC)</span></label>
                     <p class="hint" id="hwaccel-status" aria-live="polite" hidden></p>
                 </div>
 
-                <div class="field">
-                    <label for="crf-range">畫質 <span id="crf-value" class="field-value"></span></label>
+                <div class="field" id="quality-field">
+                    <label for="crf-range"><span id="quality-label">畫質</span> <span id="crf-value" class="field-value"></span></label>
                     <div class="range-row">
                         <span class="range-label">畫質好</span>
                         <input id="crf-range" type="range" min="18" max="35" step="1" value="23" />
@@ -171,7 +176,9 @@
                     </div>
                 </div>
 
-                <div class="field">
+                <div class="settings-section-title" id="compression-settings-title">壓縮設定</div>
+
+                <div class="field" id="resolution-field">
                     <label for="resolution-select">解析度上限</label>
                     <select id="resolution-select">
                         <option value="original">保持原始</option>
@@ -187,7 +194,7 @@
                 <details id="advanced-options">
                     <summary>進階選項</summary>
 
-                    <div class="field">
+                    <div class="field" id="preset-field">
                         <label for="preset-select">Preset（速度 ↔ 壓縮率）</label>
                         <select id="preset-select">
                             <option value="ultrafast">ultrafast（最快，檔案較大）</option>
@@ -200,7 +207,7 @@
                         </select>
                     </div>
 
-                    <div class="field">
+                    <div class="field" id="size-mode-field">
                         <label>壓縮模式</label>
                         <div class="radio-row">
                             <label><input type="radio" name="size-mode" value="crf" checked /> 依畫質（CRF）</label>
@@ -213,7 +220,7 @@
                         <input id="target-size-input" type="number" min="1" step="1" placeholder="例如 20" />
                     </div>
 
-                    <div class="field">
+                    <div class="field" id="concurrency-field">
                         <label for="concurrency-input">同時處理影片數量</label>
                         <input id="concurrency-input" type="number" min="1" max="8" step="1" value="1" />
                         <p class="hint">批次選取多支影片時，同時跑幾支壓縮。CPU 軟體編碼常常吃不滿所有核心，拉高這個數字可以更充分利用多核心加速；使用 NVENC 時部分顯卡/驅動限制同時編碼數量，建議維持 1。</p>
@@ -224,7 +231,7 @@
                         <input id="custom-height-input" type="number" min="2" step="2" placeholder="例如 540" />
                     </div>
 
-                    <div class="field">
+                    <div class="field" id="audio-field">
                         <label for="audio-select">音訊</label>
                         <select id="audio-select">
                             <option value="keep">保留原始</option>
@@ -238,11 +245,13 @@
                         <input id="audio-bitrate-input" type="number" min="32" step="16" value="128" />
                     </div>
 
-                    <div class="field">
+                    <div class="field" id="custom-args-field">
                         <label for="custom-args-input">自訂 ffmpeg 參數（選填）</label>
                         <input id="custom-args-input" type="text" spellcheck="false" placeholder="例如 -tune film" />
                         <p class="hint">以空白分隔，不支援含空白的參數值。</p>
                     </div>
+
+                    <div class="settings-section-title">完成後標籤</div>
 
                     <div class="field">
                         <label for="remove-tags-input">完成後移除標籤</label>
@@ -257,10 +266,10 @@
                     </div>
                 </details>
 
-                <div class="field">
+                <div class="field" id="sample-test-field">
                     <button id="estimate-size-button" type="button">測試壓縮</button>
                     <p class="hint" id="estimate-size-result"></p>
-                    <p class="hint">從目前播放位置擷取 3 秒片段，測試壓縮或 AI 放大畫質並預估輸出大小。結果可能因影片內容而有差異。</p>
+                    <p class="hint" id="sample-test-hint">從目前播放位置擷取 3 秒片段，測試壓縮或 AI 放大畫質並預估輸出大小。結果可能因影片內容而有差異。</p>
                 </div>
 
                 <p id="total-savings-result" hidden></p>

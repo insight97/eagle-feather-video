@@ -380,6 +380,12 @@ function updateVideo2XScaleOptions() {
         const fallback = Array.from(scaleSelect.options).find((option) => !option.disabled);
         if (fallback) scaleSelect.value = fallback.value;
     }
+    const descriptions = {
+        'realesr-animevideov3': '適合動畫影片，模型較小、速度較快，也是預設選擇。',
+        'realesrgan-plus-anime': '適合動畫插畫與細緻線條；目前模型通常只支援 4×。',
+        'realesrgan-plus': '適合真人、攝影與一般影片；目前模型通常只支援 4×。',
+    };
+    document.getElementById('video2x-model-hint').textContent = descriptions[model] || '';
 }
 
 // Runs the real (throwaway) NVENC test encode and reflects the result on the
@@ -1602,19 +1608,37 @@ function updateConditionalFieldVisibility() {
         && document.getElementById('processing-mode-select').value === 'video2x';
     document.getElementById('upscale-factor-field').hidden = !video2xMode;
     document.getElementById('upscale-scale-field').hidden = !video2xMode;
+    document.getElementById('video2x-settings-title').hidden = !video2xMode;
+    document.getElementById('compression-settings-title').hidden = video2xMode;
     const sizeMode = document.querySelector('input[name="size-mode"]:checked').value;
     document.getElementById('target-size-field').hidden = video2xMode || sizeMode !== 'target-size';
 
     const resolution = document.getElementById('resolution-select').value;
-    document.getElementById('custom-resolution-field').hidden = resolution !== 'custom';
+    document.getElementById('resolution-field').hidden = video2xMode;
+    document.getElementById('custom-resolution-field').hidden = video2xMode || resolution !== 'custom';
 
     const audioMode = document.getElementById('audio-select').value;
+    document.getElementById('audio-field').hidden = video2xMode;
     document.getElementById('audio-bitrate-field').hidden = video2xMode || audioMode !== 'bitrate';
+    document.getElementById('size-mode-field').hidden = video2xMode;
+    document.getElementById('concurrency-field').hidden = video2xMode;
+    document.getElementById('custom-args-field').hidden = video2xMode;
 
     // NVENC doesn't encode VP9 -- hide the option rather than let it silently
     // no-op (buildArgs() already ignores it defensively for this format too).
     const format = document.getElementById('format-select').value;
     document.getElementById('hwaccel-field').hidden = format === 'webm-vp9';
+    const nvencOutput = document.getElementById('hwaccel-checkbox').checked && format !== 'webm-vp9';
+    document.getElementById('quality-field').hidden = !video2xMode && sizeMode === 'target-size';
+    document.getElementById('quality-label').textContent = video2xMode
+        ? `輸出畫質（${nvencOutput ? 'NVENC CQ' : 'CRF'}）`
+        : '畫質';
+    document.getElementById('hwaccel-label').textContent = video2xMode
+        ? '最終影片使用 NVIDIA 編碼（NVENC）'
+        : '使用 NVIDIA 顯卡加速（NVENC）';
+    document.getElementById('sample-test-hint').textContent = video2xMode
+        ? '從目前播放位置擷取 3 秒片段進行 AI 放大；可查看進度並隨時取消。'
+        : '從目前播放位置擷取 3 秒片段，測試壓縮畫質並預估輸出大小。結果可能因影片內容而有差異。';
 
     document.getElementById('resolution-select').disabled = video2xMode;
     document.querySelectorAll('input[name="size-mode"]').forEach((el) => { el.disabled = video2xMode; });
@@ -1975,6 +1999,7 @@ async function forceStopAllWork() {
 function setupCompressionEvents() {
     document.getElementById('hwaccel-checkbox').addEventListener('change', (event) => {
         document.getElementById('hwaccel-status').hidden = !event.currentTarget.checked;
+        updateConditionalFieldVisibility();
     });
     document.getElementById('install-ffmpeg').addEventListener('click', async () => {
         document.getElementById('install-ffmpeg').disabled = true;

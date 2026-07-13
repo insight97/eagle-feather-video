@@ -376,6 +376,23 @@ test('all renderer scripts load in index order inside one browser global scope',
     assert.deepEqual(registeredWindowEvents, ['error', 'unhandledrejection']);
 });
 
+test('processing mode UI keeps Video2X and compression-only controls explicitly separated', () => {
+    const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+    const source = fs.readFileSync(path.join(__dirname, '..', 'js', 'plugin.js'), 'utf8');
+    for (const id of [
+        'video2x-settings-title', 'upscale-factor-field', 'upscale-scale-field',
+        'compression-settings-title', 'resolution-field', 'size-mode-field',
+        'concurrency-field', 'audio-field', 'custom-args-field',
+    ]) {
+        assert.match(html, new RegExp(`id="${id}"`), id);
+    }
+    for (const id of ['resolution-field', 'size-mode-field', 'concurrency-field', 'audio-field', 'custom-args-field']) {
+        assert.match(source, new RegExp(`getElementById\\('${id}'\\)\\.hidden = video2xMode`), id);
+    }
+    assert.match(source, /getElementById\('video2x-settings-title'\)\.hidden = !video2xMode/);
+    assert.match(source, /getElementById\('compression-settings-title'\)\.hidden = video2xMode/);
+});
+
 test('Video2X progress parser accepts terminal progress output', () => {
     assert.equal(parseVideo2XProgress('Processing 17.5% 12/68'), 17.5);
     assert.equal(parseVideo2XProgress('\r\u001b[Kframe=12/240 (5.00%); fps=2.40'), 5);
