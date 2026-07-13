@@ -74,6 +74,33 @@ function hasCompletedVideo2XOutput(logText, outputPath, fs = require('fs')) {
     }
 }
 
+function terminateVideo2XProcessTree(child, {
+    platform = process.platform,
+    spawn = require('child_process').spawn,
+} = {}) {
+    const fallback = () => {
+        try { child.kill('SIGKILL'); } catch (_) {}
+    };
+    if (platform !== 'win32' || !child.pid) {
+        fallback();
+        return null;
+    }
+    try {
+        const killer = spawn('taskkill.exe', ['/pid', String(child.pid), '/t', '/f'], {
+            windowsHide: true,
+            stdio: 'ignore',
+        });
+        killer.once('error', fallback);
+        killer.once('close', (code) => {
+            if (code !== 0) fallback();
+        });
+        return killer;
+    } catch (_) {
+        fallback();
+        return null;
+    }
+}
+
 class Video2XClient {
     constructor({ executablePath } = {}) {
         this.executablePath = executablePath || defaultVideo2XPath();
@@ -109,9 +136,7 @@ class Video2XClient {
             };
             child.stdout.on('data', consume);
             child.stderr.on('data', consume);
-            const onAbort = () => {
-                try { child.kill('SIGKILL'); } catch (_) {}
-            };
+            const onAbort = () => terminateVideo2XProcessTree(child);
             signal?.addEventListener('abort', onAbort, { once: true });
             child.on('error', (error) => {
                 signal?.removeEventListener('abort', onAbort);
@@ -153,6 +178,7 @@ if (typeof module !== 'undefined' && module.exports) {
         defaultVideo2XPath,
         hasCompletedVideo2XOutput,
         parseVideo2XProgress,
+        terminateVideo2XProcessTree,
     };
 }
 if (typeof globalThis !== 'undefined') globalThis.Video2XClient = Video2XClient;

@@ -15,6 +15,7 @@ const {
     defaultVideo2XPath,
     hasCompletedVideo2XOutput,
     parseVideo2XProgress,
+    terminateVideo2XProcessTree,
 } = require('../js/video2x-client');
 const {
     applyTagRules,
@@ -345,6 +346,32 @@ test('Video2X accepts a native teardown error only after a completed non-empty o
     assert.equal(hasCompletedVideo2XOutput('Video processing failed', 'out.mp4', {
         statSync: () => ({ size: 1234 }),
     }), false);
+});
+
+test('Video2X cancellation terminates the Windows process tree with a safe fallback', () => {
+    const listeners = {};
+    let invocation;
+    let fallbackKills = 0;
+    const child = { pid: 4321, kill: () => { fallbackKills++; } };
+    terminateVideo2XProcessTree(child, {
+        platform: 'win32',
+        spawn(command, args, options) {
+            invocation = { command, args, options };
+            return { once: (name, callback) => { listeners[name] = callback; } };
+        },
+    });
+    assert.equal(invocation.command, 'taskkill.exe');
+    assert.deepEqual(invocation.args, ['/pid', '4321', '/t', '/f']);
+    assert.equal(invocation.options.windowsHide, true);
+    assert.equal(fallbackKills, 0);
+    listeners.close(1);
+    assert.equal(fallbackKills, 1);
+});
+
+test('Video2X cancellation directly kills non-Windows children', () => {
+    let signal;
+    terminateVideo2XProcessTree({ kill: (value) => { signal = value; } }, { platform: 'linux' });
+    assert.equal(signal, 'SIGKILL');
 });
 
 test('media duration falls back across ffprobe container and stream fields', () => {
