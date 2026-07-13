@@ -1,8 +1,8 @@
 (() => {
-    'use strict';
-
-    function showBootError(message) {
-        const text = `外掛啟動失敗：${message}`;
+    function showRuntimeError(message, location = '', stack = '') {
+        const phase = globalThis.__EAGLE_COMPRESS_BOOTED__ ? '執行' : '啟動';
+        const detail = [message, location].filter(Boolean).join(' @ ');
+        const text = `外掛${phase}失敗：${detail}`;
         const status = document.getElementById('ffmpeg-message');
         if (status) status.textContent = text;
         const dot = document.getElementById('status-dot');
@@ -11,14 +11,17 @@
             dot.classList.add('status-bad');
         }
         const logEl = document.getElementById('log');
-        if (logEl) logEl.textContent += `[啟動錯誤] ${message}\n`;
+        if (logEl) logEl.textContent += `[${phase}錯誤] ${detail}${stack ? `\n${stack}` : ''}\n`;
     }
 
     window.addEventListener('error', (event) => {
-        showBootError(event.message || '未知 JavaScript 錯誤');
+        const location = event.filename
+            ? `${event.filename}:${event.lineno || 0}:${event.colno || 0}`
+            : '';
+        showRuntimeError(event.message || '未知 JavaScript 錯誤', location, event.error?.stack || '');
     });
     window.addEventListener('unhandledrejection', (event) => {
         const reason = event.reason;
-        showBootError(reason?.message || String(reason || '未處理的 Promise 錯誤'));
+        showRuntimeError(reason?.message || String(reason || '未處理的 Promise 錯誤'), '', reason?.stack || '');
     });
 })();

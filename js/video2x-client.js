@@ -1,6 +1,4 @@
 (() => {
-'use strict';
-
 const VIDEO2X_CODECS = {
     'mp4-h264': 'libx264',
     'mp4-h265': 'libx265',

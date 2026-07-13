@@ -1,6 +1,4 @@
 (() => {
-'use strict';
-
 function formatBytes(bytes) {
     if (!Number.isFinite(bytes)) return '';
     if (bytes < 1024) return `${bytes} B`;

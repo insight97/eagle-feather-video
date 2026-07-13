@@ -1,6 +1,4 @@
 (() => {
-'use strict';
-
 const TEMP_FILE_PREFIX = 'eagle-compress-';
 const DEFAULT_DELETE_ATTEMPTS = 8;
 const DEFAULT_RETRY_DELAY_MS = 250;

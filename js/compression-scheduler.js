@@ -1,6 +1,4 @@
 (() => {
-'use strict';
-
 class CompressionScheduler {
     constructor({ runJob, onJobQueued, onJobCancelled, onStateChange, onSessionStart, onSessionFinish } = {}) {
         if (typeof runJob !== 'function') throw new TypeError('runJob is required');

@@ -1,6 +1,4 @@
 (() => {
-'use strict';
-
 const STORAGE_KEY_LEFT_WIDTH = 'video-compressor:leftWidth';
 const STORAGE_KEY_RIGHT_WIDTH = 'video-compressor:rightWidth';
 const STORAGE_KEY_SETTINGS = 'video-compressor:settings';
@@ -2153,6 +2151,7 @@ eagle.onPluginCreate(async (plugin) => {
     await Promise.all([loadSelectedItems(), checkFfmpeg(), checkVideo2X()]);
     // NVENC detection needs a working ffmpeg binary to test against.
     if (ffmpegReady) await detectAndApplyNvenc();
+    globalThis.__EAGLE_COMPRESS_BOOTED__ = true;
     // Orphan cleanup is maintenance work; never make initial selection or
     // FFmpeg readiness wait for a large/locked Windows temp directory.
     void cleanupOrphanedTempFilesAtStartup();

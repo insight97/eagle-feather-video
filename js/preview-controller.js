@@ -1,6 +1,4 @@
 (() => {
-'use strict';
-
 class PreviewController {
     constructor({ mediaReadyTimeoutMs = 10000 } = {}) {
         this.pairs = [];

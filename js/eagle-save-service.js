@@ -1,6 +1,4 @@
 (() => {
-'use strict';
-
 class EagleSaveService {
     constructor(eagleApi, {
         timeoutMs = 30000,

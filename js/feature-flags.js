@@ -1,6 +1,4 @@
 (() => {
-'use strict';
-
 // Experimental capabilities live behind explicit switches so the stable
 // FFmpeg compression path can be restored without reverting code.
 const FEATURES = Object.freeze({
