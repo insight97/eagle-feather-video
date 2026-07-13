@@ -115,13 +115,11 @@ class CompressionScheduler {
     }
 
     _canRun(job) {
-        if (!job.concurrencyGroup) return true;
-        const limit = Math.max(1, Number(job.concurrencyLimit) || 1);
-        let activeInGroup = 0;
+        if (!job.exclusive) return true;
         for (const task of this.running.values()) {
-            if (task.job.concurrencyGroup === job.concurrencyGroup) activeInGroup++;
+            if (task.job.exclusive) return false;
         }
-        return activeInGroup < limit;
+        return true;
     }
 
     _finishIfIdle() {

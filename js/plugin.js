@@ -1736,8 +1736,7 @@ function startBatch(items, scopeLabel) {
     const jobs = itemsToCompress.map((item) => ({
         item,
         settings: { ...settings },
-        concurrencyGroup: settings.processingMode === 'video2x' ? 'video2x' : null,
-        concurrencyLimit: settings.processingMode === 'video2x' ? 1 : null,
+        exclusive: settings.processingMode === 'video2x',
     }));
     const concurrency = settings.processingMode === 'video2x' ? 1 : settings.concurrency;
 

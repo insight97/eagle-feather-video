@@ -84,7 +84,7 @@ test('compression scheduler cancels selected queued and running jobs', async () 
     assert.equal(scheduler.active, false);
 });
 
-test('compression scheduler preserves per-group limits when global concurrency changes', async () => {
+test('compression scheduler keeps exclusive jobs serialized when global concurrency changes', async () => {
     const gates = new Map();
     const started = [];
     const scheduler = new CompressionScheduler({
@@ -95,9 +95,7 @@ test('compression scheduler preserves per-group limits when global concurrency c
             return gate.promise;
         },
     });
-    const aiJobs = ['ai-1', 'ai-2'].map((id) => ({
-        item: { id }, concurrencyGroup: 'video2x', concurrencyLimit: 1,
-    }));
+    const aiJobs = ['ai-1', 'ai-2'].map((id) => ({ item: { id }, exclusive: true }));
     const done = scheduler.enqueue(aiJobs, { concurrency: 1 });
     await Promise.resolve();
     scheduler.enqueue([{ item: { id: 'ffmpeg' } }], { concurrency: 4 });
