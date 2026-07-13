@@ -145,7 +145,8 @@ html, body {
     color: #ef5350;
 }
 
-#video2x-status.unavailable {
+#video2x-status.unavailable,
+#ncnn-status.unavailable {
     color: #ef5350;
 }
 

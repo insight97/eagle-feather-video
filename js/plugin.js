@@ -35,6 +35,8 @@ let video2xReady = false;
 let video2xCapabilities = null;
 let ncnnReady = false;
 let ncnnCapabilities = null;
+let ncnnInstalling = false;
+let activeNcnnInstallPromise = null;
 let selectedItems = [];
 let currentEstimateAbortController = null;
 let activeEstimatePromise = null;
@@ -384,7 +386,45 @@ async function checkNcnn() {
         status.title = '請安裝至 %LOCALAPPDATA%\\Programs\\realesrgan-ncnn-vulkan，並將模型放入 models 資料夾';
     }
     status.classList.toggle('unavailable', !ncnnReady);
+    const installButton = document.getElementById('install-ncnn');
+    const ncnnMode = document.getElementById('processing-mode-select')?.value === 'realesrgan-ncnn';
+    installButton.hidden = ncnnReady || !ncnnMode || !ncnnClient.executablePath;
+    installButton.disabled = ncnnInstalling;
+    if (!ncnnInstalling) installButton.textContent = '下載並安裝 NCNN';
     updateStartButtonState();
+}
+
+async function installNcnn() {
+    if (!ncnnClient || ncnnInstalling) return;
+    const status = document.getElementById('ncnn-status');
+    const installButton = document.getElementById('install-ncnn');
+    ncnnInstalling = true;
+    ncnnReady = false;
+    installButton.disabled = true;
+    status.classList.remove('unavailable');
+    updateStartButtonState();
+    let installError = null;
+    try {
+        await ncnnClient.install({
+            onProgress: ({ phase, percent }) => {
+                const rounded = Math.round(percent || 0);
+                status.textContent = `${phase} ${rounded}%`;
+                installButton.textContent = `安裝中 ${rounded}%`;
+            },
+        });
+        status.textContent = '安裝完成，重新檢查中...';
+    } catch (error) {
+        installError = error;
+    } finally {
+        ncnnInstalling = false;
+        await checkNcnn();
+        if (installError) {
+            status.textContent = `✕ 安裝失敗：${installError.message}`;
+            status.classList.add('unavailable');
+            status.title = '請檢查網路連線後重試；既有 Video2X 與 FFmpeg 不受影響';
+        }
+        updateConditionalFieldVisibility();
+    }
 }
 
 function updateVideo2XModelOptions() {
@@ -1687,6 +1727,9 @@ function updateConditionalFieldVisibility() {
     document.getElementById('compression-settings-title').hidden = aiMode;
     document.getElementById('video2x-status').hidden = !video2xMode;
     document.getElementById('ncnn-status').hidden = !ncnnMode;
+    const installNcnnButton = document.getElementById('install-ncnn');
+    installNcnnButton.hidden = !ncnnMode || ncnnReady || !ncnnClient?.executablePath;
+    installNcnnButton.disabled = ncnnInstalling;
     const sizeMode = document.querySelector('input[name="size-mode"]:checked').value;
     document.getElementById('target-size-field').hidden = aiMode || sizeMode !== 'target-size';
 
@@ -2281,6 +2324,7 @@ async function forceStopAllWork() {
     await Promise.all([
         waitAtMost(batchPromise, BATCH_SHUTDOWN_TIMEOUT_MS),
         waitAtMost(activeEstimatePromise, 1500),
+        waitAtMost(activeNcnnInstallPromise, BATCH_SHUTDOWN_TIMEOUT_MS),
     ]);
     await Promise.all(Array.from(activeSavePromises.values(), (promise) => promise.catch(() => {})));
 
@@ -2304,6 +2348,9 @@ function setupCompressionEvents() {
             await checkFfmpeg();
             if (ffmpegReady) await detectAndApplyNvenc();
         }
+    });
+    document.getElementById('install-ncnn').addEventListener('click', () => {
+        activeNcnnInstallPromise = installNcnn().finally(() => { activeNcnnInstallPromise = null; });
     });
     document.getElementById('start-selected-button').addEventListener('click', () => {
         const selectedIds = selectedItemIdsForAction();
@@ -2522,6 +2569,7 @@ eagle.onPluginCreate(async (plugin) => {
     window.onbeforeunload = (event) => {
         if (readyToClose) return; // second pass, after cleanup: let it close
         if (!compressionScheduler.active && !currentEstimateAbortController && !currentSample
+            && !activeNcnnInstallPromise
             && !itemStateStore.hasResults() && activeSavePromises.size === 0
             && activeTempCleanupPromises.size === 0) return; // nothing to clean up
 

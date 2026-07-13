@@ -30,10 +30,13 @@ const {
     validateVideo2XOutput,
 } = require('../js/video2x-client');
 const {
+    NCNN_INSTALL_ASSETS,
+    RealEsrganNcnnClient,
     buildRealEsrganNcnnArgs,
     defaultRealEsrganNcnnPath,
     detectInstalledNcnnModels,
     parseRealEsrganNcnnProgress,
+    sha256File,
 } = require('../js/realesrgan-ncnn-client');
 const {
     applyTagRules,
@@ -303,6 +306,56 @@ test('Real-ESRGAN NCNN progress combines completed frames and current tile progr
     assert.equal(parseRealEsrganNcnnProgress('100.00%', { completedFrames: 4, totalFrames: 4 }), 100);
 });
 
+test('Real-ESRGAN NCNN installer verifies assets and installs a ready model pair', async () => {
+    const crypto = require('node:crypto');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ncnn-installer-test-'));
+    const executablePath = path.join(root, 'install', 'realesrgan-ncnn-vulkan.exe');
+    const contents = {
+        cli: Buffer.from('fake zip'),
+        param: Buffer.from('fake param'),
+        bin: Buffer.from('fake bin'),
+    };
+    const hash = (value) => crypto.createHash('sha256').update(value).digest('hex');
+    const assets = {
+        cli: { url: 'cli', fileName: 'cli.zip', sha256: hash(contents.cli) },
+        modelParam: { url: 'param', fileName: 'Photo-Small-W2xEX.param', sha256: hash(contents.param) },
+        modelBin: { url: 'bin', fileName: 'Photo-Small-W2xEX.bin', sha256: hash(contents.bin) },
+    };
+    const progress = [];
+    const client = new RealEsrganNcnnClient({
+        executablePath,
+        assets,
+        platform: 'win32',
+        downloader: async (url, destination, { onProgress }) => {
+            fs.writeFileSync(destination, contents[url]);
+            onProgress({ downloadedBytes: contents[url].length, totalBytes: contents[url].length });
+        },
+        extractor: async (_zipPath, destination) => {
+            fs.writeFileSync(path.join(destination, 'realesrgan-ncnn-vulkan.exe'), 'exe');
+            fs.writeFileSync(path.join(destination, 'vcomp140.dll'), 'dll');
+        },
+    });
+    try {
+        const capabilities = await client.install({ onProgress: (value) => progress.push(value) });
+        assert.equal(capabilities.ready, true);
+        assert.equal(fs.readFileSync(path.join(root, 'install', 'models', 'Photo-Small-W2xEX.bin'), 'utf8'), 'fake bin');
+        assert.equal(progress.at(-1).percent, 100);
+    } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test('Real-ESRGAN NCNN installer pins official download hashes', async () => {
+    assert.equal(NCNN_INSTALL_ASSETS.cli.sha256.length, 64);
+    const file = path.join(os.tmpdir(), `ncnn-hash-${Date.now()}`);
+    fs.writeFileSync(file, 'hash me');
+    try {
+        assert.equal(await sha256File(file), 'eb201af5aaf0d60629d3d2a61e466cfc0fedb517add831ecac5235e1daa963d6');
+    } finally {
+        fs.unlinkSync(file);
+    }
+});
+
 test('size change reports savings, growth, equality, and invalid input', () => {
     const smaller = calculateSizeChange(1000, 750);
     assert.equal(smaller.isLarger, false);
@@ -489,6 +542,8 @@ test('processing mode UI keeps AI engines and compression-only controls explicit
     assert.match(source, /getElementById\('resolution-original-option'\)\.textContent = aiMode \? '沒有上限' : '保持原始'/);
     assert.match(source, /getElementById\('video2x-settings-title'\)\.hidden = !aiMode/);
     assert.match(source, /getElementById\('compression-settings-title'\)\.hidden = aiMode/);
+    assert.match(html, /id="install-ncnn"/);
+    assert.match(source, /getElementById\('install-ncnn'\)\.addEventListener\('click', \(\) =>/);
 });
 
 test('Video2X progress parser accepts terminal progress output', () => {
