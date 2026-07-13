@@ -36,6 +36,7 @@ const RESOLUTION_HEIGHT = {
     '720p': 720,
     '480p': 480,
 };
+const SAMPLE_DURATION_SEC = 3;
 
 function parseFfprobeStream(streams, type) {
     return streams.find((s) => s.codec_type === type) || null;
@@ -426,7 +427,7 @@ class FFmpegClient {
         const profile = FORMAT_PROFILES[settings.format];
         if (!profile) throw new Error(`Unknown format: ${settings.format}`);
 
-        const sampleDurationSec = Math.min(6, durationSec);
+        const sampleDurationSec = Math.min(SAMPLE_DURATION_SEC, durationSec);
         const resolvedStart = Math.max(0, Math.min(
             sampleStart != null ? sampleStart : durationSec * 0.3,
             durationSec - sampleDurationSec,
