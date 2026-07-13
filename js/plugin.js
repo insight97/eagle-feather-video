@@ -331,7 +331,8 @@ function setItemStatus(itemId, text, kind) {
     row.className = `item-status ${kind || ''}`.trim();
 }
 
-function video2xProgressText(prefix, { percent, fps, remaining }) {
+function video2xProgressText(prefix, { percent, fps, remaining, phase }) {
+    if (phase === 'software-decode-retry') return 'CUDA 解碼不可用，改用軟體解碼重試...';
     let text = `${prefix} ${percent.toFixed(0)}%`;
     if (Number.isFinite(fps)) text += ` · ${fps.toFixed(2)} FPS`;
     if (remaining) text += ` · 剩餘 ${remaining}`;
@@ -366,7 +367,9 @@ async function checkVideo2X() {
     if (video2xReady) {
         const installedModelCount = Object.values(video2xCapabilities.models)
             .filter((scales) => scales.length > 0).length;
-        status.textContent = `✓ Video2X ${video2xCapabilities.version} · ${video2xCapabilities.devices[0].name} · ${installedModelCount} 個模型可用`;
+        const device = video2xCapabilities.devices[0];
+        const decodeStatus = /nvidia/i.test(device.name) ? ' · CUDA 解碼' : '';
+        status.textContent = `✓ Video2X ${video2xCapabilities.version} · ${device.name}${decodeStatus} · ${installedModelCount} 個模型可用`;
         status.title = '';
     } else {
         status.textContent = `✕ ${video2xCapabilities.errors.join('；')}`;
@@ -1703,6 +1706,8 @@ function readSettingsSnapshot() {
     settings.concurrency = clamp(Math.round(settings.concurrency || 1), 1, 8);
     settings.sizeMode = document.querySelector('input[name="size-mode"]:checked').value;
     settings.hwAccel = document.getElementById('hwaccel-checkbox').checked ? 'nvenc' : 'none';
+    settings.video2xHardwareDecode = settings.processingMode === 'video2x'
+        && /nvidia/i.test(video2xCapabilities?.devices?.[0]?.name || '');
     settings.tagRules = {
         remove: parseTagList(settings.removeTags),
         add: parseTagList(settings.addTags),

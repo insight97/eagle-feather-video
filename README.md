@@ -8,6 +8,7 @@ Feather Video 是一款 Eagle 影片壓縮與 AI 放大外掛。可用 FFmpeg �
 - CRF 畫質模式及目標檔案大小模式
 - 解析度、音訊位元率、preset 與自訂 FFmpeg 參數
 - NVIDIA NVENC 偵測與硬體加速
+- Video2X 在 NVIDIA GPU 上使用 CUDA 硬體解碼，不支援時自動回退軟體解碼
 - 可調整批次並行數，支援單項或全部取消
 - 原片／壓縮結果同步預覽、縮放、平移與三秒試壓
 - 新增或移除 Eagle 標籤

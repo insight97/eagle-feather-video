@@ -57,7 +57,7 @@ function detectInstalledRealEsrganModels(fileNames) {
     return models;
 }
 
-function buildVideo2XArgs(settings, { inputPath, outputPath }) {
+function buildVideo2XArgs(settings, { inputPath, outputPath, hardwareDecode = settings.video2xHardwareDecode === true }) {
     const scale = Number(settings.upscaleFactor);
     if (![2, 3, 4].includes(scale)) throw new Error(`Unsupported upscale factor: ${settings.upscaleFactor}`);
     const useNvenc = settings.hwAccel === 'nvenc' && !!VIDEO2X_NVENC_CODECS[settings.format];
@@ -75,6 +75,7 @@ function buildVideo2XArgs(settings, { inputPath, outputPath }) {
         '-s', String(scale),
         '--realesrgan-model', model,
         '-d', String(settings.video2xDevice ?? 0),
+        ...(hardwareDecode ? ['-a', 'cuda'] : []),
         '-c', codec,
     ];
     if (useNvenc) {
@@ -91,6 +92,10 @@ function buildVideo2XArgs(settings, { inputPath, outputPath }) {
     }
     args.push('--log-level', 'info');
     return args;
+}
+
+function isCudaDecodeFailure(error) {
+    return /cuda|nvdec|cuvid|hwaccel|hardware (?:device|decod)|hwdevice/i.test(error?.message || String(error));
 }
 
 function parseVideo2XProgress(text) {
@@ -243,9 +248,25 @@ class Video2XClient {
         return require('fs').promises.readdir(modelDir);
     }
 
-    upscale({ inputPath, outputPath, settings, onProgress, signal }) {
+    async upscale({ inputPath, outputPath, settings, onProgress, signal }) {
         if (!this.executablePath) return Promise.reject(new Error('Video2X 僅支援已安裝 CLI 的 Windows 環境'));
-        const args = buildVideo2XArgs(settings, { inputPath, outputPath });
+        const hardwareDecode = settings.video2xHardwareDecode === true;
+        try {
+            return await this._upscaleOnce({
+                inputPath, outputPath, settings, onProgress, signal, hardwareDecode,
+            });
+        } catch (error) {
+            if (!hardwareDecode || error.cancelled || !isCudaDecodeFailure(error)) throw error;
+            await require('fs').promises.rm(outputPath, { force: true }).catch(() => {});
+            onProgress?.({ percent: 0, phase: 'software-decode-retry' });
+            return this._upscaleOnce({
+                inputPath, outputPath, settings, onProgress, signal, hardwareDecode: false,
+            });
+        }
+    }
+
+    _upscaleOnce({ inputPath, outputPath, settings, onProgress, signal, hardwareDecode }) {
+        const args = buildVideo2XArgs(settings, { inputPath, outputPath, hardwareDecode });
         return new Promise((resolve, reject) => {
             if (signal?.aborted) return reject(this._cancelledError());
             const child = require('child_process').spawn(this.executablePath, args, {
@@ -310,6 +331,7 @@ if (typeof module !== 'undefined' && module.exports) {
         detectInstalledRealEsrganModels,
         estimateVideo2XOutputBytes,
         hasCompletedVideo2XOutput,
+        isCudaDecodeFailure,
         parseVideo2XDevices,
         parseVideo2XProgress,
         parseVideo2XProgressDetails,

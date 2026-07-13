@@ -23,6 +23,7 @@ const {
     detectInstalledRealEsrganModels,
     estimateVideo2XOutputBytes,
     hasCompletedVideo2XOutput,
+    isCudaDecodeFailure,
     parseVideo2XProgress,
     parseVideo2XProgressDetails,
     parseVideo2XDevices,
@@ -486,6 +487,7 @@ test('Video2X args select AnimeVideo-v3 without changing the FFmpeg builder', ()
         upscaleFactor: 2,
         format: 'mp4-h265',
         video2xDevice: 0,
+        video2xHardwareDecode: true,
         crf: 21,
         preset: 'slow',
     }, { inputPath: 'in.mp4', outputPath: 'out.mp4' });
@@ -493,10 +495,35 @@ test('Video2X args select AnimeVideo-v3 without changing the FFmpeg builder', ()
         '-i', 'in.mp4', '-o', 'out.mp4',
         '-p', 'realesrgan', '-s', '2',
         '--realesrgan-model', 'realesr-animevideov3',
-        '-d', '0', '-c', 'libx265',
+        '-d', '0', '-a', 'cuda', '-c', 'libx265',
         '-e', 'crf=21', '-e', 'preset=slow',
         '--log-level', 'info',
     ]);
+});
+
+test('Video2X retries with software decoding only after a CUDA decode failure', async () => {
+    const client = new Video2XClient({ executablePath: '/video2x/video2x.exe' });
+    const attempts = [];
+    client._upscaleOnce = async ({ hardwareDecode }) => {
+        attempts.push(hardwareDecode);
+        if (hardwareDecode) throw new Error('Failed to initialize CUDA hardware decoder');
+    };
+
+    await client.upscale({
+        inputPath: 'in.mp4',
+        outputPath: path.join(os.tmpdir(), 'video2x-hwdecode-fallback-test.mp4'),
+        settings: { video2xHardwareDecode: true },
+    });
+    assert.deepEqual(attempts, [true, false]);
+
+    client._upscaleOnce = async () => { throw new Error('RealESRGAN model failed'); };
+    await assert.rejects(client.upscale({
+        inputPath: 'in.mp4',
+        outputPath: 'out.mp4',
+        settings: { video2xHardwareDecode: true },
+    }), /RealESRGAN model failed/);
+    assert.equal(isCudaDecodeFailure(new Error('NVDEC unavailable')), true);
+    assert.equal(isCudaDecodeFailure(new Error('encoder failed')), false);
 });
 
 test('Video2X maps H.264 and H.265 output to NVENC quality options', () => {
