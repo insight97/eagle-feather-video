@@ -4,6 +4,12 @@ const STORAGE_KEY_RIGHT_WIDTH = 'video-compressor:rightWidth';
 const STORAGE_KEY_SETTINGS = 'video-compressor:settings';
 const STORAGE_KEY_PREVIEW_LAYOUT = 'video-compressor:previewLayout';
 const TEMP_ORPHAN_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const BATCH_SHUTDOWN_TIMEOUT_MS = 5000;
+const VIDEO_EXTENSIONS = new Set([
+    '3g2', '3gp', 'asf', 'avi', 'divx', 'f4v', 'flv', 'm2ts', 'm2v', 'm4v',
+    'mkv', 'mov', 'mp4', 'mpe', 'mpeg', 'mpg', 'mts', 'mxf', 'ogm', 'ogv',
+    'qt', 'r3d', 'rm', 'rmvb', 'ts', 'vob', 'webm', 'wmv',
+]);
 
 // Keep receiver-sensitive browser host methods behind one local adapter.
 // Some Eagle Chromium versions reject detached native methods with
@@ -344,8 +350,9 @@ async function checkVideo2X() {
     video2xCapabilities = await video2xClient.probeCapabilities();
     video2xReady = video2xCapabilities.ready;
     if (video2xReady) {
-        const scales = video2xCapabilities.models['realesr-animevideov3'].map((scale) => `${scale}×`).join('/');
-        status.textContent = `✓ Video2X ${video2xCapabilities.version} · ${video2xCapabilities.devices[0].name} · AnimeVideo-v3 ${scales}`;
+        const installedModelCount = Object.values(video2xCapabilities.models)
+            .filter((scales) => scales.length > 0).length;
+        status.textContent = `✓ Video2X ${video2xCapabilities.version} · ${video2xCapabilities.devices[0].name} · ${installedModelCount} 個模型可用`;
         status.title = '';
     } else {
         status.textContent = `✕ ${video2xCapabilities.errors.join('；')}`;
@@ -495,6 +502,15 @@ function appendItemRows(items) {
     document.getElementById('item-count').textContent = selectedItems.length;
 }
 
+function isVideoItem(item) {
+    const extension = String(item?.ext || require('path').extname(item?.filePath || ''))
+        .replace(/^\./, '')
+        .toLowerCase();
+    if (extension) return VIDEO_EXTENSIONS.has(extension);
+    const type = String(item?.type || item?.mimeType || '').toLowerCase();
+    return type === 'video' || type.startsWith('video/');
+}
+
 // Called on the initial open (selectedItems starts empty, so this simply
 // loads the current selection) and every time the user selects different
 // videos in Eagle and re-runs the plugin while it's already open (Eagle
@@ -507,7 +523,14 @@ function appendItemRows(items) {
 async function loadSelectedItems() {
     const freshlySelected = await eagle.item.getSelected();
     const existingIds = new Set(selectedItems.map((it) => it.id));
-    const newItems = freshlySelected.filter((it) => !existingIds.has(it.id));
+    const newIds = new Set();
+    const newItems = freshlySelected.filter((item) => {
+        if (!isVideoItem(item) || existingIds.has(item.id) || newIds.has(item.id)) return false;
+        newIds.add(item.id);
+        return true;
+    });
+    const skippedCount = freshlySelected.filter((item) => !isVideoItem(item)).length;
+    if (skippedCount > 0) log(`已略過 ${skippedCount} 個非影片項目`);
     if (newItems.length === 0) return;
 
     const hadItemsBefore = selectedItems.length > 0;
@@ -1993,7 +2016,7 @@ async function forceStopAllWork() {
         currentEstimateAbortController.abort();
     }
     await Promise.all([
-        batchPromise?.catch(() => {}),
+        waitAtMost(batchPromise, BATCH_SHUTDOWN_TIMEOUT_MS),
         waitAtMost(activeEstimatePromise, 1500),
     ]);
     await Promise.all(Array.from(activeSavePromises.values(), (promise) => promise.catch(() => {})));

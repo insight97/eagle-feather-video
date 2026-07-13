@@ -15,6 +15,12 @@ const VIDEO2X_NVENC_PRESET_BY_PRESET = {
     fast: 'p3', medium: 'p4', slow: 'p5', slower: 'p6', veryslow: 'p7',
 };
 
+const SUPPORTED_REALESRGAN_MODELS = [
+    'realesr-animevideov3',
+    'realesrgan-plus-anime',
+    'realesrgan-plus',
+];
+
 function defaultVideo2XPath({ platform = process.platform, env = process.env, path = require('path') } = {}) {
     if (platform !== 'win32' || !env.LOCALAPPDATA) return null;
     return path.join(env.LOCALAPPDATA, 'Programs', 'video2x', 'video2x.exe');
@@ -58,7 +64,7 @@ function buildVideo2XArgs(settings, { inputPath, outputPath }) {
     const codec = useNvenc ? VIDEO2X_NVENC_CODECS[settings.format] : VIDEO2X_CODECS[settings.format];
     if (!codec) throw new Error(`Unsupported Video2X output format: ${settings.format}`);
     const model = settings.video2xModel || 'realesr-animevideov3';
-    if (!['realesr-animevideov3', 'realesrgan-plus-anime', 'realesrgan-plus'].includes(model)) {
+    if (!SUPPORTED_REALESRGAN_MODELS.includes(model)) {
         throw new Error(`Unsupported RealESRGAN model: ${model}`);
     }
 
@@ -231,7 +237,9 @@ class Video2XClient {
             : {};
         if (!version) errors.push('無法取得 Video2X 版本');
         if (!devices.length) errors.push('找不到 Vulkan GPU');
-        if (!models['realesr-animevideov3']?.length) errors.push('找不到 AnimeVideo-v3 模型');
+        if (!SUPPORTED_REALESRGAN_MODELS.some((model) => models[model]?.length)) {
+            errors.push('找不到支援的 RealESRGAN 模型');
+        }
         return {
             available: true,
             ready: errors.length === 0,

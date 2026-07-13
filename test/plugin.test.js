@@ -192,6 +192,7 @@ function loadPluginLogic({ tempFileUtils } = {}) {
             preparedSamplePair: previewController.preparedSamplePair,
         }),
         invalidateSamplePreparation: () => previewController.invalidateSamplePreparation(),
+        isVideoItem,
         loopSamplePreview,
         prepareSampleLoopPair,
         getPreviewZoom: () => ({ ...previewController.zoom }),
@@ -306,6 +307,21 @@ test('Video2X capability output parses versions, GPUs, and complete model pairs'
         'realesr-animevideov3': [2],
         'realesrgan-plus': [4],
     });
+});
+
+test('Video2X is ready when any supported RealESRGAN model is installed', async () => {
+    const client = new Video2XClient({ executablePath: '/video2x/video2x.exe' });
+    client.isAvailable = async () => true;
+    client._run = async (args) => args[0] === '-V'
+        ? { stdout: 'Video2X version 6.4.0\n' }
+        : { stdout: '0. NVIDIA GPU\n' };
+    client._readRealEsrganModelFiles = async () => [
+        'realesrgan-plus-x4.bin', 'realesrgan-plus-x4.param',
+    ];
+
+    const capabilities = await client.probeCapabilities();
+    assert.equal(capabilities.ready, true);
+    assert.deepEqual(capabilities.models, { 'realesrgan-plus': [4] });
 });
 
 test('Video2X args select AnimeVideo-v3 without changing the FFmpeg builder', () => {
@@ -733,11 +749,23 @@ test('media-ready cancellation scopes do not cancel background preparation', asy
     await preparation;
 });
 
-test('shutdown waiting is bounded when analysis does not settle', async () => {
+test('shutdown waiting is bounded when work does not settle', async () => {
     const { waitAtMost } = loadPluginLogic();
     const startedAt = Date.now();
     await waitAtMost(new Promise(() => {}), 5);
     assert.ok(Date.now() - startedAt < 100);
+    const source = fs.readFileSync(path.join(__dirname, '..', 'js', 'plugin.js'), 'utf8');
+    assert.match(source, /waitAtMost\(batchPromise, BATCH_SHUTDOWN_TIMEOUT_MS\)/);
+});
+
+test('Eagle selection filtering accepts videos and rejects non-video items', () => {
+    const { isVideoItem } = loadPluginLogic();
+    assert.equal(isVideoItem({ type: 'video', ext: 'mp4' }), true);
+    assert.equal(isVideoItem({ mimeType: 'video/webm', ext: 'webm' }), true);
+    assert.equal(isVideoItem({ ext: 'MKV' }), true);
+    assert.equal(isVideoItem({ filePath: '/library/clip.mov' }), true);
+    assert.equal(isVideoItem({ type: 'image' }), false);
+    assert.equal(isVideoItem({ ext: 'png' }), false);
 });
 
 test('temporary file deletion is awaitable and idempotent', async () => {
