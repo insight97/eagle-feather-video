@@ -1589,13 +1589,13 @@ const SETTINGS_FIELDS = [
     ['preset', 'preset-select'],
     ['concurrency', 'concurrency-input'],
     ['targetSizeMB', 'target-size-input'],
-    ['customHeight', 'custom-height-input'],
+    ['customLongEdge', 'custom-long-edge-input'],
     ['audioBitrateKbps', 'audio-bitrate-input'],
     ['customArgs', 'custom-args-input'],
     ['removeTags', 'remove-tags-input'],
     ['addTags', 'add-tags-input'],
 ];
-const NUMERIC_SETTINGS_FIELDS = new Set(['upscaleFactor', 'crf', 'targetSizeMB', 'customHeight', 'audioBitrateKbps', 'concurrency']);
+const NUMERIC_SETTINGS_FIELDS = new Set(['upscaleFactor', 'crf', 'targetSizeMB', 'customLongEdge', 'audioBitrateKbps', 'concurrency']);
 
 function readSettingsSnapshot() {
     const settings = {};
@@ -1624,6 +1624,12 @@ function restoreSettings() {
     if (!raw) return;
     let saved;
     try { saved = JSON.parse(raw); } catch (_) { return; }
+
+    // Migrate the old custom-height setting into the new orientation-neutral
+    // long-edge field so an existing saved value is not silently discarded.
+    if (saved.customLongEdge == null && saved.customHeight != null) {
+        saved.customLongEdge = saved.customHeight;
+    }
 
     for (const [key, id] of SETTINGS_FIELDS) {
         if (saved[key] != null) document.getElementById(id).value = saved[key];
@@ -1719,8 +1725,8 @@ function validateSettingsOrGetError(settings) {
     }
     if (settings.sizeMode === 'target-size' && !(settings.targetSizeMB > 0)) return '請填寫大於 0 的目標檔案大小';
     if (settings.resolution === 'custom'
-        && (!Number.isInteger(settings.customHeight) || settings.customHeight < 2 || settings.customHeight % 2 !== 0)) {
-        return '自訂高度必須是至少 2 的偶數整數';
+        && (!Number.isInteger(settings.customLongEdge) || settings.customLongEdge < 2 || settings.customLongEdge % 2 !== 0)) {
+        return '自訂長邊必須是至少 2 的偶數整數';
     }
     if (settings.audioMode === 'bitrate' && !(settings.audioBitrateKbps >= 32)) return '音訊位元率至少需要 32 kbps';
     return null;

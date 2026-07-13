@@ -9,7 +9,7 @@ const { EagleSaveService } = require('../js/eagle-save-service');
 const { ItemStateStore } = require('../js/item-state-store');
 const { CompressionScheduler } = require('../js/compression-scheduler');
 const { PreviewController } = require('../js/preview-controller');
-const { durationFromPacketCountData, parseMediaDuration } = require('../js/ffmpeg-client');
+const { FFmpegClient, customLongEdgeScaleFilter, durationFromPacketCountData, parseMediaDuration } = require('../js/ffmpeg-client');
 const {
     buildVideo2XArgs,
     defaultVideo2XPath,
@@ -593,8 +593,26 @@ test('media duration can be calculated from a fallback packet count', () => {
     assert.equal(durationFromPacketCountData({ streams: [] }), 0);
 });
 
+test('custom resolution caps the longest edge and preserves aspect ratio', () => {
+    assert.equal(
+        customLongEdgeScaleFilter(2560),
+        'scale=trunc(iw*min(1\\,2560/max(iw\\,ih))/2)*2:trunc(ih*min(1\\,2560/max(iw\\,ih))/2)*2',
+    );
+
+    const args = new FFmpegClient().buildArgs({
+        format: 'mp4-h264',
+        hwAccel: 'none',
+        preset: 'medium',
+        sizeMode: 'crf',
+        crf: 23,
+        resolution: 'custom',
+        customLongEdge: 2560,
+        audioMode: 'remove',
+    }, { inputPath: 'input.mp4', outputPath: 'output.mp4' });
+    assert.equal(args[args.indexOf('-vf') + 1], customLongEdgeScaleFilter(2560));
+});
+
 test('Video2X source samples are three-second lossless video-only clips', async () => {
-    const { FFmpegClient } = require('../js/ffmpeg-client');
     const client = new FFmpegClient();
     let captured;
     client.getPaths = async () => ({ ffmpeg: 'ffmpeg' });

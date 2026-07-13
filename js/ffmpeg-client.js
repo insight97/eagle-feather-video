@@ -36,6 +36,15 @@ const RESOLUTION_HEIGHT = {
 };
 const SAMPLE_DURATION_SEC = 3;
 
+function customLongEdgeScaleFilter(longEdge) {
+    // Cap whichever input dimension is longer and derive the other from the
+    // original aspect ratio. Both dimensions are rounded down to even values
+    // for the common 4:2:0 output formats; min(1, ...) prevents upscaling in
+    // normal compression mode.
+    const ratio = `min(1\\,${longEdge}/max(iw\\,ih))`;
+    return `scale=trunc(iw*${ratio}/2)*2:trunc(ih*${ratio}/2)*2`;
+}
+
 function parseFfprobeStream(streams, type) {
     return streams.find((s) => s.codec_type === type) || null;
 }
@@ -316,10 +325,10 @@ class FFmpegClient {
             if (presetMode === 'vp9') args.push('-b:v', '0');
         }
 
-        const targetHeight = settings.resolution === 'custom'
-            ? settings.customHeight
-            : RESOLUTION_HEIGHT[settings.resolution];
-        if (targetHeight) {
+        const targetHeight = RESOLUTION_HEIGHT[settings.resolution];
+        if (settings.resolution === 'custom' && settings.customLongEdge) {
+            args.push('-vf', customLongEdgeScaleFilter(settings.customLongEdge));
+        } else if (targetHeight) {
             // Commas inside a filter's function args must be escaped (they'd
             // otherwise be read as the next filter argument). min(H,ih) keeps
             // the video from being upscaled; trunc(.../2)*2 guarantees an even
@@ -625,7 +634,12 @@ function computeTargetVideoBitrateKbps(settings, durationSec, { container, sourc
     return videoKbps;
 }
 
-if (typeof module !== 'undefined') module.exports = { FFmpegClient, durationFromPacketCountData, parseMediaDuration };
+if (typeof module !== 'undefined') module.exports = {
+    FFmpegClient,
+    customLongEdgeScaleFilter,
+    durationFromPacketCountData,
+    parseMediaDuration,
+};
 if (typeof globalThis !== 'undefined') {
     globalThis.FFmpegClient = FFmpegClient;
     globalThis.FFMPEG_FORMAT_PROFILES = FORMAT_PROFILES;
