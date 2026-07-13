@@ -1549,7 +1549,7 @@ function updateConditionalFieldVisibility() {
     // NVENC doesn't encode VP9 -- hide the option rather than let it silently
     // no-op (buildArgs() already ignores it defensively for this format too).
     const format = document.getElementById('format-select').value;
-    document.getElementById('hwaccel-field').hidden = video2xMode || format === 'webm-vp9';
+    document.getElementById('hwaccel-field').hidden = format === 'webm-vp9';
 
     document.getElementById('resolution-select').disabled = video2xMode;
     document.querySelectorAll('input[name="size-mode"]').forEach((el) => { el.disabled = video2xMode; });

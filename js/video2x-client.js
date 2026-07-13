@@ -4,6 +4,16 @@ const VIDEO2X_CODECS = {
     'webm-vp9': 'libvpx-vp9',
 };
 
+const VIDEO2X_NVENC_CODECS = {
+    'mp4-h264': 'h264_nvenc',
+    'mp4-h265': 'hevc_nvenc',
+};
+
+const VIDEO2X_NVENC_PRESET_BY_PRESET = {
+    ultrafast: 'p1', superfast: 'p1', veryfast: 'p2',
+    fast: 'p3', medium: 'p4', slow: 'p5', slower: 'p6', veryslow: 'p7',
+};
+
 function defaultVideo2XPath({ platform = process.platform, env = process.env, path = require('path') } = {}) {
     if (platform !== 'win32' || !env.LOCALAPPDATA) return null;
     return path.join(env.LOCALAPPDATA, 'Programs', 'video2x', 'video2x.exe');
@@ -12,10 +22,11 @@ function defaultVideo2XPath({ platform = process.platform, env = process.env, pa
 function buildVideo2XArgs(settings, { inputPath, outputPath }) {
     const scale = Number(settings.upscaleFactor);
     if (![2, 3, 4].includes(scale)) throw new Error(`Unsupported upscale factor: ${settings.upscaleFactor}`);
-    const codec = VIDEO2X_CODECS[settings.format];
+    const useNvenc = settings.hwAccel === 'nvenc' && !!VIDEO2X_NVENC_CODECS[settings.format];
+    const codec = useNvenc ? VIDEO2X_NVENC_CODECS[settings.format] : VIDEO2X_CODECS[settings.format];
     if (!codec) throw new Error(`Unsupported Video2X output format: ${settings.format}`);
 
-    return [
+    const args = [
         '-i', inputPath,
         '-o', outputPath,
         '-p', 'realesrgan',
@@ -23,10 +34,21 @@ function buildVideo2XArgs(settings, { inputPath, outputPath }) {
         '--realesrgan-model', 'realesr-animevideov3',
         '-d', String(settings.video2xDevice ?? 0),
         '-c', codec,
-        '-e', `crf=${settings.crf}`,
-        '-e', `preset=${settings.preset || 'medium'}`,
-        '--log-level', 'info',
     ];
+    if (useNvenc) {
+        args.push(
+            '-e', 'rc=vbr',
+            '-e', `cq=${settings.crf}`,
+            '-e', `preset=${VIDEO2X_NVENC_PRESET_BY_PRESET[settings.preset] || 'p4'}`,
+        );
+    } else {
+        args.push(
+            '-e', `crf=${settings.crf}`,
+            '-e', `preset=${settings.preset || 'medium'}`,
+        );
+    }
+    args.push('--log-level', 'info');
+    return args;
 }
 
 function parseVideo2XProgress(text) {

@@ -250,6 +250,42 @@ test('Video2X args select AnimeVideo-v3 without changing the FFmpeg builder', ()
     ]);
 });
 
+test('Video2X maps H.264 and H.265 output to NVENC quality options', () => {
+    const args = buildVideo2XArgs({
+        upscaleFactor: 4, format: 'mp4-h264', hwAccel: 'nvenc',
+        crf: 24, preset: 'slow',
+    }, { inputPath: 'in.mp4', outputPath: 'out.mp4' });
+    assert.equal(args[args.indexOf('-c') + 1], 'h264_nvenc');
+    assert.equal(args.includes('crf=24'), false);
+    assert.equal(args.includes('rc=vbr'), true);
+    assert.equal(args.includes('cq=24'), true);
+    assert.equal(args.includes('preset=p5'), true);
+
+    const hevcArgs = buildVideo2XArgs({
+        upscaleFactor: 2, format: 'mp4-h265', hwAccel: 'nvenc',
+        crf: 20, preset: 'medium',
+    }, { inputPath: 'in.mp4', outputPath: 'out.mp4' });
+    assert.equal(hevcArgs[hevcArgs.indexOf('-c') + 1], 'hevc_nvenc');
+});
+
+test('Video2X keeps VP9 on its software encoder when NVENC is selected', () => {
+    const args = buildVideo2XArgs({
+        upscaleFactor: 2, format: 'webm-vp9', hwAccel: 'nvenc',
+        crf: 28, preset: 'fast',
+    }, { inputPath: 'in.webm', outputPath: 'out.webm' });
+    assert.equal(args[args.indexOf('-c') + 1], 'libvpx-vp9');
+    assert.equal(args.includes('crf=28'), true);
+    assert.equal(args.includes('cq=28'), false);
+});
+
+test('FFmpeg and Video2X renderer scripts share a global scope without declaration collisions', () => {
+    const context = vm.createContext({ module: undefined, process, require });
+    for (const file of ['ffmpeg-client.js', 'video2x-client.js']) {
+        const source = fs.readFileSync(path.join(__dirname, '..', 'js', file), 'utf8');
+        assert.doesNotThrow(() => vm.runInContext(source, context, { filename: file }));
+    }
+});
+
 test('Video2X progress parser accepts terminal progress output', () => {
     assert.equal(parseVideo2XProgress('Processing 17.5% 12/68'), 17.5);
     assert.equal(parseVideo2XProgress('\r\u001b[Kframe=12/240 (5.00%); fps=2.40'), 5);
