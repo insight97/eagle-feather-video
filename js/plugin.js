@@ -929,7 +929,11 @@ function discardCurrentSample() {
 
 function updateSampleButtonState() {
     const button = document.getElementById('estimate-size-button');
-    button.textContent = previewMode === 'sample' ? '結束測試比對' : '測試壓縮';
+    const video2xMode = FEATURES.video2xUpscale
+        && document.getElementById('processing-mode-select')?.value === 'video2x';
+    button.textContent = previewMode === 'sample'
+        ? '結束測試比對'
+        : video2xMode ? '測試 AI 放大' : '測試壓縮';
     button.disabled = !!currentEstimateAbortController;
 }
 
@@ -1560,7 +1564,8 @@ function updateConditionalFieldVisibility() {
     document.getElementById('concurrency-input').disabled = video2xMode;
     document.getElementById('start-button').textContent = video2xMode ? 'AI 放大全部' : '壓縮全部';
     document.getElementById('start-selected-button').textContent = video2xMode ? 'AI 放大選取影片' : '壓縮選取影片';
-    document.getElementById('estimate-size-button').hidden = video2xMode;
+    document.getElementById('estimate-size-button').hidden = false;
+    updateSampleButtonState();
 }
 
 function updateCrfValueLabel() {
@@ -1658,7 +1663,8 @@ async function estimateActiveItemSize() {
     }
 
     button.disabled = true;
-    setEstimateResult(item.id, '取樣預估中...（擷取片段試壓）');
+    const video2xMode = settings.processingMode === 'video2x';
+    setEstimateResult(item.id, video2xMode ? '擷取 3 秒片段並進行 AI 放大...' : '取樣預估中...（擷取片段試壓）');
     currentEstimateAbortController = new AbortController();
     updateStartButtonState();
     // Sample from wherever the user currently has the original scrubbed to
@@ -1667,7 +1673,7 @@ async function estimateActiveItemSize() {
     const sampleStartRequested = previewVideoOriginal.currentTime || 0;
     try {
         const srcMeta = await probeOriginal(item);
-        const result = await ffmpegClient.estimateOutputSize({
+        const sharedOptions = {
             inputPath: item.filePath,
             settings,
             durationSec: srcMeta.durationSec,
@@ -1675,7 +1681,10 @@ async function estimateActiveItemSize() {
             sourceAudioBitrateKbps: srcMeta.audioBitrateKbps,
             sampleStart: sampleStartRequested,
             signal: currentEstimateAbortController.signal,
-        });
+        };
+        const result = video2xMode
+            ? await estimateVideo2XSample(sharedOptions)
+            : await ffmpegClient.estimateOutputSize(sharedOptions);
 
         if (activeItemId !== item.id) {
             // Selection moved on while this was running -- the sample no
@@ -1691,7 +1700,7 @@ async function estimateActiveItemSize() {
             path: result.samplePath,
             start: result.sampleStart,
             duration: result.sampleDurationSec,
-            hasAudio: settings.audioMode !== 'remove' && !!srcMeta.audioCodec,
+            hasAudio: result.hasAudio ?? (settings.audioMode !== 'remove' && !!srcMeta.audioCodec),
             sourceExt: item.ext,
         };
 
@@ -1708,6 +1717,33 @@ async function estimateActiveItemSize() {
         currentEstimateAbortController = null;
         updateSampleButtonState();
         updateStartButtonState();
+    }
+}
+
+async function estimateVideo2XSample({ inputPath, settings, durationSec, sampleStart, signal }) {
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+    const sourceSample = await ffmpegClient.extractVideoSample({
+        inputPath, durationSec, sampleStart, signal,
+    });
+    const profile = FFMPEG_FORMAT_PROFILES[settings.format];
+    const samplePath = path.join(os.tmpdir(), `eagle-compress-video2x-sample-${Date.now()}-${Math.random().toString(36).slice(2)}.${profile.container}`);
+    let completed = false;
+    try {
+        await video2xClient.upscale({ inputPath: sourceSample.samplePath, outputPath: samplePath, settings, signal });
+        const sampleBytes = fs.statSync(samplePath).size;
+        completed = true;
+        return {
+            estimatedBytes: Math.round((sampleBytes / sourceSample.sampleDurationSec) * durationSec),
+            samplePath,
+            sampleStart: sourceSample.sampleStart,
+            sampleDurationSec: sourceSample.sampleDurationSec,
+            hasAudio: false,
+        };
+    } finally {
+        await deleteTempFile(sourceSample.samplePath);
+        if (!completed) await deleteTempFile(samplePath);
     }
 }
 

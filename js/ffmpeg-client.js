@@ -403,6 +403,44 @@ class FFmpegClient {
         }
     }
 
+    // Produces a short, visually lossless and broadly decodable source clip
+    // for external processors such as Video2X. Audio is intentionally omitted:
+    // sample comparison keeps playing the original video's audio, avoiding an
+    // unnecessary encode and any sample-boundary timestamp mismatch.
+    async extractVideoSample({ inputPath, durationSec, sampleStart, signal }) {
+        if (!durationSec || durationSec <= 0) throw new Error('無法取得影片時長，無法建立測試片段');
+        const { ffmpeg } = await this.getPaths();
+        const path = require('path');
+        const os = require('os');
+        const sampleDurationSec = Math.min(SAMPLE_DURATION_SEC, durationSec);
+        const resolvedStart = Math.max(0, Math.min(
+            sampleStart != null ? sampleStart : durationSec * 0.3,
+            durationSec - sampleDurationSec,
+        ));
+        const accurateSeekSec = Math.min(2, resolvedStart);
+        const fastSeekSec = resolvedStart - accurateSeekSec;
+        const samplePath = path.join(os.tmpdir(), `eagle-compress-video2x-source-${Date.now()}-${Math.random().toString(36).slice(2)}.mp4`);
+        const args = [
+            '-y',
+            ...(fastSeekSec > 0 ? ['-ss', String(fastSeekSec)] : []),
+            '-i', inputPath,
+            ...(accurateSeekSec > 0 ? ['-ss', String(accurateSeekSec)] : []),
+            '-t', String(sampleDurationSec),
+            '-map', '0:v:0', '-an',
+            '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '0',
+            '-pix_fmt', 'yuv420p', '-movflags', '+faststart',
+            '-progress', 'pipe:1', '-nostats',
+            samplePath,
+        ];
+        try {
+            await this._spawnFfmpeg(ffmpeg, args, { durationSec: sampleDurationSec, signal });
+            return { samplePath, sampleStart: resolvedStart, sampleDurationSec };
+        } catch (err) {
+            await deleteFfmpegTempFile(samplePath);
+            throw err;
+        }
+    }
+
     // Encodes a short sample clip (not the whole video) with the current
     // settings and extrapolates the full output size from it. CRF-mode
     // output size genuinely can't be predicted from settings alone -- it

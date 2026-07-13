@@ -378,6 +378,25 @@ test('media duration can be calculated from a fallback packet count', () => {
     assert.equal(durationFromPacketCountData({ streams: [] }), 0);
 });
 
+test('Video2X source samples are three-second lossless video-only clips', async () => {
+    const { FFmpegClient } = require('../js/ffmpeg-client');
+    const client = new FFmpegClient();
+    let captured;
+    client.getPaths = async () => ({ ffmpeg: 'ffmpeg' });
+    client._spawnFfmpeg = async (binary, args, options) => { captured = { binary, args, options }; };
+    const result = await client.extractVideoSample({
+        inputPath: 'input.mp4', durationSec: 20, sampleStart: 8,
+    });
+    assert.equal(captured.binary, 'ffmpeg');
+    assert.equal(captured.args[captured.args.indexOf('-t') + 1], '3');
+    assert.equal(captured.args.includes('-an'), true);
+    assert.equal(captured.args[captured.args.indexOf('-crf') + 1], '0');
+    assert.equal(captured.options.durationSec, 3);
+    assert.equal(result.sampleStart, 8);
+    assert.equal(result.sampleDurationSec, 3);
+    assert.match(result.samplePath, /eagle-compress-video2x-source-.+\.mp4$/);
+});
+
 test('withTimeout returns completed work and bounds stalled work', async () => {
     const service = new EagleSaveService({ item: {} }, { timeoutMs: 5 });
     assert.equal(await service.withTimeout(Promise.resolve('done'), 'timeout'), 'done');
