@@ -5,6 +5,18 @@ const STORAGE_KEY_SETTINGS = 'video-compressor:settings';
 const STORAGE_KEY_PREVIEW_LAYOUT = 'video-compressor:previewLayout';
 const TEMP_ORPHAN_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
+// Keep receiver-sensitive browser host methods behind one local adapter.
+// Some Eagle Chromium versions reject detached native methods with
+// "Illegal invocation", even when modern standalone Chromium accepts them.
+const BrowserScheduler = Object.freeze({
+    requestFrame(callback) {
+        return window.requestAnimationFrame(callback);
+    },
+    cancelFrame(frameId) {
+        window.cancelAnimationFrame(frameId);
+    },
+});
+
 const ffmpegClient = new FFmpegClient();
 const video2xClient = FEATURES.video2xUpscale ? new Video2XClient() : null;
 const eagleSaveService = new EagleSaveService(eagle);
@@ -908,11 +920,8 @@ function handlePreviewTimeUpdate() {
 // still fires (and needs to, for the seek bar/time text) while paused.
 function startPreviewSyncLoop() {
     previewController.startSyncLoop({
-        // Eagle's Chromium host methods require `window` as their receiver;
-        // passing the bare functions through to PreviewController causes an
-        // Illegal invocation when playback pauses and cancels the frame.
-        requestFrame: (callback) => window.requestAnimationFrame(callback),
-        cancelFrame: (frameId) => window.cancelAnimationFrame(frameId),
+        requestFrame: BrowserScheduler.requestFrame,
+        cancelFrame: BrowserScheduler.cancelFrame,
         onTick: handlePreviewTimeUpdate,
     });
 }

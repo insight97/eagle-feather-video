@@ -106,8 +106,10 @@ test('preview controller starts one sync loop and cancels its pending frame', ()
 
 test('preview animation frame host methods retain their window receiver', () => {
     const source = fs.readFileSync(path.join(__dirname, '..', 'js', 'plugin.js'), 'utf8');
-    assert.match(source, /requestFrame:\s*\(callback\)\s*=>\s*window\.requestAnimationFrame\(callback\)/);
-    assert.match(source, /cancelFrame:\s*\(frameId\)\s*=>\s*window\.cancelAnimationFrame\(frameId\)/);
+    assert.match(source, /requestFrame\(callback\)\s*\{\s*return window\.requestAnimationFrame\(callback\)/);
+    assert.match(source, /cancelFrame\(frameId\)\s*\{\s*window\.cancelAnimationFrame\(frameId\)/);
+    assert.match(source, /requestFrame:\s*BrowserScheduler\.requestFrame/);
+    assert.match(source, /cancelFrame:\s*BrowserScheduler\.cancelFrame/);
     assert.doesNotMatch(source, /requestFrame:\s*requestAnimationFrame/);
     assert.doesNotMatch(source, /cancelFrame:\s*cancelAnimationFrame/);
 });
