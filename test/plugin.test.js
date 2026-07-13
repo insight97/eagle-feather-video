@@ -13,6 +13,7 @@ const { durationFromPacketCountData, parseMediaDuration } = require('../js/ffmpe
 const {
     buildVideo2XArgs,
     defaultVideo2XPath,
+    estimateVideo2XOutputBytes,
     hasCompletedVideo2XOutput,
     parseVideo2XProgress,
     parseVideo2XProgressDetails,
@@ -371,6 +372,30 @@ test('Video2X accepts a native teardown error only after a completed non-empty o
     assert.equal(hasCompletedVideo2XOutput('Video processing failed', 'out.mp4', {
         statSync: () => ({ size: 1234 }),
     }), false);
+});
+
+test('Video2X size estimates include copied audio for the full duration', () => {
+    assert.equal(estimateVideo2XOutputBytes({
+        sampleBytes: 3_000_000,
+        sampleDurationSec: 3,
+        fullDurationSec: 60,
+        sourceAudioCodec: 'aac',
+        sourceAudioBitrateKbps: 128,
+    }), 60_960_000);
+    assert.equal(estimateVideo2XOutputBytes({
+        sampleBytes: 3_000_000,
+        sampleDurationSec: 3,
+        fullDurationSec: 60,
+        sourceAudioCodec: null,
+        sourceAudioBitrateKbps: null,
+    }), 60_000_000);
+    assert.equal(estimateVideo2XOutputBytes({
+        sampleBytes: 3_000_000,
+        sampleDurationSec: 3,
+        fullDurationSec: 60,
+        sourceAudioCodec: 'aac',
+        sourceAudioBitrateKbps: null,
+    }), 61_200_000);
 });
 
 test('Video2X cancellation terminates the Windows process tree with a safe fallback', () => {

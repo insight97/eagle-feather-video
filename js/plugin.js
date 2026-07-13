@@ -1743,7 +1743,16 @@ async function estimateActiveItemSize() {
     }
 }
 
-async function estimateVideo2XSample({ inputPath, settings, durationSec, sampleStart, signal, onProgress }) {
+async function estimateVideo2XSample({
+    inputPath,
+    settings,
+    durationSec,
+    sourceAudioCodec,
+    sourceAudioBitrateKbps,
+    sampleStart,
+    signal,
+    onProgress,
+}) {
     const fs = require('fs');
     const os = require('os');
     const path = require('path');
@@ -1760,7 +1769,13 @@ async function estimateVideo2XSample({ inputPath, settings, durationSec, sampleS
         const sampleBytes = fs.statSync(samplePath).size;
         completed = true;
         return {
-            estimatedBytes: Math.round((sampleBytes / sourceSample.sampleDurationSec) * durationSec),
+            estimatedBytes: estimateVideo2XOutputBytes({
+                sampleBytes,
+                sampleDurationSec: sourceSample.sampleDurationSec,
+                fullDurationSec: durationSec,
+                sourceAudioCodec,
+                sourceAudioBitrateKbps,
+            }),
             samplePath,
             sampleStart: sourceSample.sampleStart,
             sampleDurationSec: sourceSample.sampleDurationSec,

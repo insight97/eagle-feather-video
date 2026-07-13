@@ -90,6 +90,20 @@ function hasCompletedVideo2XOutput(logText, outputPath, fs = require('fs')) {
     }
 }
 
+function estimateVideo2XOutputBytes({
+    sampleBytes,
+    sampleDurationSec,
+    fullDurationSec,
+    sourceAudioCodec,
+    sourceAudioBitrateKbps,
+}) {
+    if (!(sampleBytes >= 0) || !(sampleDurationSec > 0) || !(fullDurationSec > 0)) return null;
+    const estimatedVideoBytes = (sampleBytes / sampleDurationSec) * fullDurationSec;
+    const audioKbps = sourceAudioCodec ? (sourceAudioBitrateKbps || 160) : 0;
+    const estimatedAudioBytes = audioKbps * 1000 / 8 * fullDurationSec;
+    return Math.round(estimatedVideoBytes + estimatedAudioBytes);
+}
+
 function terminateVideo2XProcessTree(child, {
     platform = process.platform,
     spawn = require('child_process').spawn,
@@ -196,11 +210,15 @@ if (typeof module !== 'undefined' && module.exports) {
         Video2XClient,
         buildVideo2XArgs,
         defaultVideo2XPath,
+        estimateVideo2XOutputBytes,
         hasCompletedVideo2XOutput,
         parseVideo2XProgress,
         parseVideo2XProgressDetails,
         terminateVideo2XProcessTree,
     };
 }
-if (typeof globalThis !== 'undefined') globalThis.Video2XClient = Video2XClient;
+if (typeof globalThis !== 'undefined') {
+    globalThis.Video2XClient = Video2XClient;
+    globalThis.estimateVideo2XOutputBytes = estimateVideo2XOutputBytes;
+}
 })();
