@@ -1056,7 +1056,8 @@ function enterSamplePreview() {
     document.getElementById('preview-actions').hidden = true;
     document.getElementById('preview-compare').hidden = true;
     document.getElementById('preview-tag-result').textContent = '試壓片段';
-    document.getElementById('preview-meta-result').textContent = `試壓片段　${formatDuration(currentSample.duration)}`;
+    document.getElementById('preview-meta-result').textContent = metaLine(currentSample.meta)
+        || formatDuration(currentSample.duration);
 
     document.getElementById('preview-result-placeholder').hidden = true;
     previewVideoResult.hidden = false;
@@ -1655,8 +1656,13 @@ function updateConditionalFieldVisibility() {
     document.getElementById('target-size-field').hidden = video2xMode || sizeMode !== 'target-size';
 
     const resolution = document.getElementById('resolution-select').value;
-    document.getElementById('resolution-field').hidden = video2xMode;
-    document.getElementById('custom-resolution-field').hidden = video2xMode || resolution !== 'custom';
+    document.getElementById('resolution-field').hidden = false;
+    document.getElementById('custom-resolution-field').hidden = resolution !== 'custom';
+    document.getElementById('resolution-label').textContent = video2xMode ? '輸出大小上限' : '解析度上限';
+    document.getElementById('resolution-original-option').textContent = video2xMode ? '沒有上限' : '保持原始';
+    document.getElementById('resolution-hint').textContent = video2xMode
+        ? 'AI 會先依模型倍率放大；若結果超過此上限，再等比例縮小。'
+        : '';
 
     const audioMode = document.getElementById('audio-select').value;
     document.getElementById('audio-field').hidden = video2xMode;
@@ -1681,7 +1687,7 @@ function updateConditionalFieldVisibility() {
         ? '從目前播放位置擷取 3 秒片段進行 AI 放大；可查看進度並隨時取消。'
         : '從目前播放位置擷取 3 秒片段，測試壓縮畫質並預估輸出大小。結果可能因影片內容而有差異。';
 
-    document.getElementById('resolution-select').disabled = video2xMode;
+    document.getElementById('resolution-select').disabled = false;
     document.querySelectorAll('input[name="size-mode"]').forEach((el) => { el.disabled = video2xMode; });
     document.getElementById('audio-select').disabled = video2xMode;
     document.getElementById('concurrency-input').disabled = video2xMode;
@@ -1716,6 +1722,10 @@ function setBatchRunningUI(running) {
 // check before touching ffmpeg, just report the failure differently (log
 // panel vs. the estimate result line).
 function validateSettingsOrGetError(settings) {
+    if (settings.resolution === 'custom'
+        && (!Number.isInteger(settings.customLongEdge) || settings.customLongEdge < 2 || settings.customLongEdge % 2 !== 0)) {
+        return '自訂長邊必須是至少 2 的偶數整數';
+    }
     if (settings.processingMode === 'video2x') {
         if (!FEATURES.video2xUpscale) return 'Video2X 功能目前未啟用';
         if (!video2xReady) return '找不到 Video2X CLI，請先安裝後重新開啟外掛';
@@ -1724,10 +1734,6 @@ function validateSettingsOrGetError(settings) {
         return null;
     }
     if (settings.sizeMode === 'target-size' && !(settings.targetSizeMB > 0)) return '請填寫大於 0 的目標檔案大小';
-    if (settings.resolution === 'custom'
-        && (!Number.isInteger(settings.customLongEdge) || settings.customLongEdge < 2 || settings.customLongEdge % 2 !== 0)) {
-        return '自訂長邊必須是至少 2 的偶數整數';
-    }
     if (settings.audioMode === 'bitrate' && !(settings.audioBitrateKbps >= 32)) return '音訊位元率至少需要 32 kbps';
     return null;
 }
@@ -1806,15 +1812,31 @@ async function estimateActiveItemSize() {
             durationSec: srcMeta.durationSec,
             sourceAudioCodec: srcMeta.audioCodec,
             sourceAudioBitrateKbps: srcMeta.audioBitrateKbps,
+            sourceWidth: srcMeta.width,
+            sourceHeight: srcMeta.height,
             sampleStart: sampleStartRequested,
             signal: currentEstimateAbortController.signal,
             onProgress: video2xMode
                 ? (progress) => setEstimateResult(item.id, video2xProgressText('AI 測試放大中', progress))
                 : undefined,
+            onResizeProgress: video2xMode
+                ? (progress) => setEstimateResult(item.id, `調整測試輸出大小中 ${progress.percent.toFixed(0)}%`)
+                : undefined,
         };
         const result = video2xMode
             ? await estimateVideo2XSample(sharedOptions)
             : await ffmpegClient.estimateOutputSize(sharedOptions);
+
+        // The size estimate describes the extrapolated full video. Probe the
+        // actual sample separately so its caption can show its own dimensions,
+        // duration, codec, and file size without conflating the two values.
+        let sampleMeta = null;
+        try {
+            sampleMeta = await ffmpegClient.probe(result.samplePath);
+        } catch (_) {
+            // The sample itself may still be playable even if metadata probing
+            // fails; enterSamplePreview() retains a duration-only fallback.
+        }
 
         if (activeItemId !== item.id) {
             // Selection moved on while this was running -- the sample no
@@ -1832,6 +1854,7 @@ async function estimateActiveItemSize() {
             duration: result.sampleDurationSec,
             hasAudio: result.hasAudio ?? (settings.audioMode !== 'remove' && !!srcMeta.audioCodec),
             sourceExt: item.ext,
+            meta: sampleMeta,
         };
 
         const originalBytes = item.size;
@@ -1856,9 +1879,12 @@ async function estimateVideo2XSample({
     durationSec,
     sourceAudioCodec,
     sourceAudioBitrateKbps,
+    sourceWidth,
+    sourceHeight,
     sampleStart,
     signal,
     onProgress,
+    onResizeProgress,
 }) {
     const fs = require('fs');
     const os = require('os');
@@ -1868,11 +1894,34 @@ async function estimateVideo2XSample({
     });
     const profile = FFMPEG_FORMAT_PROFILES[settings.format];
     const samplePath = path.join(os.tmpdir(), `eagle-compress-video2x-sample-${Date.now()}-${Math.random().toString(36).slice(2)}.${profile.container}`);
+    // Video2X 6.4 accepts -w/-h beside -s, but RealESRGAN still emits the
+    // model's native integer scale. Only create a second FFmpeg pass when
+    // that native output would exceed the selected cap.
+    const nativeMeta = {
+        width: sourceWidth * settings.upscaleFactor,
+        height: sourceHeight * settings.upscaleFactor,
+    };
+    const needsResize = shouldApplyResolutionLimit(settings, nativeMeta);
+    const nativePath = needsResize
+        ? path.join(os.tmpdir(), `eagle-compress-video2x-native-${Date.now()}-${Math.random().toString(36).slice(2)}.${profile.container}`)
+        : samplePath;
     let completed = false;
     try {
         await video2xClient.upscale({
-            inputPath: sourceSample.samplePath, outputPath: samplePath, settings, signal, onProgress,
+            inputPath: sourceSample.samplePath, outputPath: nativePath, settings, signal, onProgress,
         });
+        if (needsResize) {
+            await ffmpegClient.compress({
+                inputPath: nativePath,
+                outputPath: samplePath,
+                settings: video2xResizeSettings(settings),
+                durationSec: sourceSample.sampleDurationSec,
+                sourceAudioCodec: null,
+                sourceAudioBitrateKbps: null,
+                signal,
+                onProgress: onResizeProgress,
+            });
+        }
         const sampleBytes = fs.statSync(samplePath).size;
         completed = true;
         return {
@@ -1890,14 +1939,25 @@ async function estimateVideo2XSample({
         };
     } finally {
         await deleteTempFile(sourceSample.samplePath);
+        if (nativePath !== samplePath) await deleteTempFile(nativePath);
         if (!completed) await deleteTempFile(samplePath);
     }
+}
+
+function video2xResizeSettings(settings) {
+    return {
+        ...settings,
+        sizeMode: 'crf',
+        audioMode: 'keep',
+        customArgs: '',
+    };
 }
 
 async function compressOneItem(item, settings, signal) {
     const os = require('os');
     const path = require('path');
     let outPath = null;
+    let video2xNativePath = null;
     let outputRetainedForPreview = false;
 
     if (signal.aborted) {
@@ -1918,9 +1978,19 @@ async function compressOneItem(item, settings, signal) {
         outPath = path.join(os.tmpdir(), `eagle-compress-${Date.now()}-${item.id}.${FFMPEG_FORMAT_PROFILES[settings.format].container}`);
 
         setItemStatus(item.id, video2xMode ? 'AI 放大中...' : '壓縮中 0%');
+        // See estimateVideo2XSample(): RealESRGAN ignores Video2X's nominal
+        // width/height options, so an over-limit result needs a post-pass.
+        const nativeMeta = video2xMode ? {
+            width: srcMeta.width * settings.upscaleFactor,
+            height: srcMeta.height * settings.upscaleFactor,
+        } : null;
+        const resizeVideo2XOutput = video2xMode && shouldApplyResolutionLimit(settings, nativeMeta);
+        if (resizeVideo2XOutput) {
+            video2xNativePath = path.join(os.tmpdir(), `eagle-compress-video2x-native-${Date.now()}-${item.id}.${FFMPEG_FORMAT_PROFILES[settings.format].container}`);
+        }
         const processOptions = {
             inputPath: item.filePath,
-            outputPath: outPath,
+            outputPath: video2xNativePath || outPath,
             settings,
             durationSec: srcMeta.durationSec,
             sourceAudioCodec: srcMeta.audioCodec,
@@ -1930,16 +2000,30 @@ async function compressOneItem(item, settings, signal) {
                 ? video2xProgressText('AI 放大中', progress)
                 : `壓縮中 ${progress.percent.toFixed(0)}%`),
         };
-        if (video2xMode) await video2xClient.upscale(processOptions);
-        else await ffmpegClient.compress(processOptions);
+        if (video2xMode) {
+            await video2xClient.upscale(processOptions);
+            if (resizeVideo2XOutput) {
+                setItemStatus(item.id, '調整輸出大小中...');
+                await ffmpegClient.compress({
+                    ...processOptions,
+                    inputPath: video2xNativePath,
+                    outputPath: outPath,
+                    settings: video2xResizeSettings(settings),
+                    onProgress: (progress) => setItemStatus(item.id, `調整輸出大小中 ${progress.percent.toFixed(0)}%`),
+                });
+            }
+        } else await ffmpegClient.compress(processOptions);
 
         const outMeta = await ffmpegClient.probe(outPath);
         if (video2xMode) {
             const validationErrors = validateVideo2XOutput({
                 source: srcMeta,
                 output: outMeta,
-                scale: settings.upscaleFactor,
+                scale: resizeVideo2XOutput ? null : settings.upscaleFactor,
             });
+            if (shouldApplyResolutionLimit(settings, outMeta)) {
+                validationErrors.push('輸出尺寸仍超過所選上限');
+            }
             if (validationErrors.length) {
                 throw new Error(`Video2X 輸出驗證失敗：${validationErrors.join('；')}`);
             }
@@ -1967,6 +2051,7 @@ async function compressOneItem(item, settings, signal) {
             log(`失敗: ${item.name} - ${err.message}`);
         }
     } finally {
+        if (video2xNativePath) await deleteTempFile(video2xNativePath);
         if (outPath && !outputRetainedForPreview) await deleteTempFile(outPath);
     }
 }

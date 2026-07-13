@@ -45,6 +45,17 @@ function customLongEdgeScaleFilter(longEdge) {
     return `scale=trunc(iw*${ratio}/2)*2:trunc(ih*${ratio}/2)*2`;
 }
 
+function shouldApplyResolutionLimit(settings, media) {
+    const width = Number(media?.width);
+    const height = Number(media?.height);
+    if (!(width > 0) || !(height > 0) || settings.resolution === 'original') return false;
+    if (settings.resolution === 'custom') {
+        return settings.customLongEdge > 0 && Math.max(width, height) > settings.customLongEdge;
+    }
+    const targetHeight = RESOLUTION_HEIGHT[settings.resolution];
+    return targetHeight > 0 && height > targetHeight;
+}
+
 function parseFfprobeStream(streams, type) {
     return streams.find((s) => s.codec_type === type) || null;
 }
@@ -639,9 +650,11 @@ if (typeof module !== 'undefined') module.exports = {
     customLongEdgeScaleFilter,
     durationFromPacketCountData,
     parseMediaDuration,
+    shouldApplyResolutionLimit,
 };
 if (typeof globalThis !== 'undefined') {
     globalThis.FFmpegClient = FFmpegClient;
     globalThis.FFMPEG_FORMAT_PROFILES = FORMAT_PROFILES;
+    globalThis.shouldApplyResolutionLimit = shouldApplyResolutionLimit;
 }
 })();

@@ -179,9 +179,9 @@
                 <div class="settings-section-title" id="compression-settings-title">壓縮設定</div>
 
                 <div class="field" id="resolution-field">
-                    <label for="resolution-select">解析度上限</label>
+                    <label for="resolution-select" id="resolution-label">解析度上限</label>
                     <select id="resolution-select">
-                        <option value="original">保持原始</option>
+                        <option value="original" id="resolution-original-option">保持原始</option>
                         <option value="2160p">2160p</option>
                         <option value="1440p">1440p</option>
                         <option value="1080p">1080p</option>
@@ -189,6 +189,7 @@
                         <option value="480p">480p</option>
                         <option value="custom">自訂（於進階選項設定）</option>
                     </select>
+                    <p class="hint" id="resolution-hint"></p>
                 </div>
 
                 <details id="advanced-options">

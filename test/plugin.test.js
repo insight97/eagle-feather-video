@@ -9,7 +9,13 @@ const { EagleSaveService } = require('../js/eagle-save-service');
 const { ItemStateStore } = require('../js/item-state-store');
 const { CompressionScheduler } = require('../js/compression-scheduler');
 const { PreviewController } = require('../js/preview-controller');
-const { FFmpegClient, customLongEdgeScaleFilter, durationFromPacketCountData, parseMediaDuration } = require('../js/ffmpeg-client');
+const {
+    FFmpegClient,
+    customLongEdgeScaleFilter,
+    durationFromPacketCountData,
+    parseMediaDuration,
+    shouldApplyResolutionLimit,
+} = require('../js/ffmpeg-client');
 const {
     buildVideo2XArgs,
     defaultVideo2XPath,
@@ -173,6 +179,7 @@ function loadPluginLogic({ tempFileUtils } = {}) {
         calculateSizeChange,
         formatBytes,
         parseTagList,
+        shouldApplyResolutionLimit,
         tagsEqual,
     };
     vm.createContext(context);
@@ -193,6 +200,7 @@ function loadPluginLogic({ tempFileUtils } = {}) {
         isVideoItem,
         loopFullPreview,
         loopSamplePreview,
+        metaLine,
         prepareSampleLoopPair,
         getPreviewZoom: () => ({ ...previewController.zoom }),
         presentFirstPreviewFrame,
@@ -218,6 +226,7 @@ function loadPluginLogic({ tempFileUtils } = {}) {
             previewController.zoom = state.zoom || { scale: 1, tx: 0, ty: 0 };
         },
         updatePreviewAudioSource,
+        video2xResizeSettings,
         waitAtMost,
         waitForActiveTempCleanup,
         waitForPreviewVideoReady,
@@ -436,9 +445,11 @@ test('processing mode UI keeps Video2X and compression-only controls explicitly 
     ]) {
         assert.match(html, new RegExp(`id="${id}"`), id);
     }
-    for (const id of ['resolution-field', 'size-mode-field', 'concurrency-field', 'audio-field', 'custom-args-field']) {
+    for (const id of ['size-mode-field', 'concurrency-field', 'audio-field', 'custom-args-field']) {
         assert.match(source, new RegExp(`getElementById\\('${id}'\\)\\.hidden = video2xMode`), id);
     }
+    assert.match(source, /getElementById\('resolution-field'\)\.hidden = false/);
+    assert.match(source, /getElementById\('resolution-original-option'\)\.textContent = video2xMode \? '沒有上限' : '保持原始'/);
     assert.match(source, /getElementById\('video2x-settings-title'\)\.hidden = !video2xMode/);
     assert.match(source, /getElementById\('compression-settings-title'\)\.hidden = video2xMode/);
 });
@@ -610,6 +621,26 @@ test('custom resolution caps the longest edge and preserves aspect ratio', () =>
         audioMode: 'remove',
     }, { inputPath: 'input.mp4', outputPath: 'output.mp4' });
     assert.equal(args[args.indexOf('-vf') + 1], customLongEdgeScaleFilter(2560));
+    assert.equal(shouldApplyResolutionLimit({ resolution: 'custom', customLongEdge: 2560 }, { width: 3840, height: 2160 }), true);
+    assert.equal(shouldApplyResolutionLimit({ resolution: 'custom', customLongEdge: 2560 }, { width: 1440, height: 2560 }), false);
+    assert.equal(shouldApplyResolutionLimit({ resolution: '1080p' }, { width: 3840, height: 2160 }), true);
+    assert.equal(shouldApplyResolutionLimit({ resolution: '1080p' }, { width: 1920, height: 1080 }), false);
+});
+
+test('Video2X resize pass keeps its resolution cap and avoids hidden compression settings', () => {
+    const { video2xResizeSettings } = loadPluginLogic();
+    const settings = video2xResizeSettings({
+        resolution: 'custom',
+        customLongEdge: 2560,
+        sizeMode: 'target-size',
+        audioMode: 'remove',
+        customArgs: '-tune grain',
+    });
+    assert.equal(settings.resolution, 'custom');
+    assert.equal(settings.customLongEdge, 2560);
+    assert.equal(settings.sizeMode, 'crf');
+    assert.equal(settings.audioMode, 'keep');
+    assert.equal(settings.customArgs, '');
 });
 
 test('Video2X source samples are three-second lossless video-only clips', async () => {
@@ -1013,6 +1044,17 @@ test('preview timeline switches between full video and sample windows', () => {
         result,
     });
     assert.deepEqual({ ...currentPreviewWindow() }, { start: 30, duration: 6 });
+});
+
+test('preview metadata includes dimensions, duration, codec, and actual file size', () => {
+    const { metaLine } = loadPluginLogic();
+    assert.equal(metaLine({
+        width: 1920,
+        height: 1080,
+        durationSec: 3,
+        videoCodec: 'h264',
+        sizeBytes: 1536,
+    }), '1920×1080　0:03　h264　1.5 KB');
 });
 
 test('preview primes a near-zero seek so Chromium paints the first frame', () => {
