@@ -3,9 +3,9 @@
     "version": "0.1.0",
     "platform": "all",
     "arch": "all",
-    "name": "Video Compressor",
-    "logo": "logo.png",
-    "keywords": ["video", "compress", "convert", "ffmpeg"],
+    "name": "Feather Video",
+    "logo": "logo-feather-video.png",
+    "keywords": ["video", "compress", "convert", "upscale", "ffmpeg"],
     "dependencies": ["ffmpeg"],
     "main": {
         "url": "index.html",

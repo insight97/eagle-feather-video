@@ -1,6 +1,6 @@
-# Eagle Video Compressor
+# Feather Video
 
-Eagle 外掛，用 FFmpeg 批次壓縮目前在 Eagle 中選取的影片。壓縮完成後可以同步比較原片與結果，再選擇新增為獨立項目、覆蓋原檔或捨棄。
+Feather Video 是一款 Eagle 影片壓縮與 AI 放大外掛。可用 FFmpeg 批次處理目前選取的影片，完成後同步比較原片與結果，再選擇新增為獨立項目、覆蓋原檔或捨棄。
 
 ## 功能
 
@@ -28,7 +28,7 @@ Eagle 外掛，用 FFmpeg 批次壓縮目前在 Eagle 中選取的影片。壓�
 
 1. 將專案資料夾放入 Eagle 的外掛開發或安裝位置。
 2. 在 Eagle 選取一支或多支影片。
-3. 啟動 Video Compressor。
+3. 啟動 Feather Video。
 4. 如果狀態列顯示 FFmpeg 尚未安裝，點擊「安裝 FFmpeg」。
 5. 設定輸出格式與畫質，執行試壓或正式壓縮。
 6. 比較結果後選擇新增、覆蓋或捨棄。
