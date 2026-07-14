@@ -489,6 +489,22 @@ function syncUpscaleFactorOptionsForCurrentMode() {
     else if (processingMode === 'realesrgan-ncnn') updateNcnnScaleOptions();
 }
 
+function syncProcessingModeTabs() {
+    const mode = document.getElementById('processing-mode-select').value;
+    document.querySelectorAll('[data-processing-mode]').forEach((tab) => {
+        const selected = tab.dataset.processingMode === mode;
+        tab.setAttribute('aria-selected', String(selected));
+        tab.tabIndex = selected ? 0 : -1;
+    });
+}
+
+function selectProcessingMode(mode) {
+    const select = document.getElementById('processing-mode-select');
+    if (select.value === mode) return;
+    select.value = mode;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
 // Runs the real (throwaway) NVENC test encode and reflects the result on the
 // checkbox -- disables + force-unchecks it when hardware encoding isn't
 // actually usable this session, rather than letting the user hit a
@@ -1751,6 +1767,11 @@ function restoreSettings() {
     for (const [key, id] of SETTINGS_FIELDS) {
         if (saved[key] != null) document.getElementById(id).value = saved[key];
     }
+    const restoredMode = document.getElementById('processing-mode-select');
+    if ((restoredMode.value === 'video2x' && !FEATURES.video2xUpscale)
+        || (restoredMode.value === 'realesrgan-ncnn' && !FEATURES.realEsrganNcnnUpscale)) {
+        restoredMode.value = 'compress';
+    }
     if (saved.sizeMode) {
         const radio = document.querySelector(`input[name="size-mode"][value="${saved.sizeMode}"]`);
         if (radio) radio.checked = true;
@@ -1771,6 +1792,7 @@ function restoreSettings() {
 }
 
 function updateConditionalFieldVisibility() {
+    syncProcessingModeTabs();
     const video2xMode = FEATURES.video2xUpscale
         && document.getElementById('processing-mode-select').value === 'video2x';
     const ncnnMode = FEATURES.realEsrganNcnnUpscale
@@ -2429,6 +2451,22 @@ function setupCompressionEvents() {
         activeEstimatePromise = estimateActiveItemSize().finally(() => { activeEstimatePromise = null; });
     });
     document.getElementById('crf-range').addEventListener('input', updateCrfValueLabel);
+    document.querySelectorAll('[data-processing-mode]').forEach((tab) => {
+        tab.addEventListener('click', () => selectProcessingMode(tab.dataset.processingMode));
+        tab.addEventListener('keydown', (event) => {
+            if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+            const tabs = Array.from(document.querySelectorAll('[data-processing-mode]:not([hidden])'));
+            const current = tabs.indexOf(event.currentTarget);
+            const nextIndex = event.key === 'Home'
+                ? 0
+                : event.key === 'End'
+                    ? tabs.length - 1
+                    : (current + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+            event.preventDefault();
+            tabs[nextIndex].focus();
+            tabs[nextIndex].click();
+        });
+    });
     document.getElementById('processing-mode-select').addEventListener('change', () => {
         saveTagFieldsForMode(activeProcessingMode);
         loadTagFieldsForMode(document.getElementById('processing-mode-select').value);
@@ -2493,6 +2531,8 @@ eagle.onPluginCreate(async (plugin) => {
     activatePreviewPair(previewController.pairs[0]);
     allPreviewVideos().forEach(trackPresentedVideoFrames);
     document.getElementById('video2x-feature').hidden = !FEATURES.video2xUpscale && !FEATURES.realEsrganNcnnUpscale;
+    document.querySelector('[data-processing-mode="video2x"]').hidden = !FEATURES.video2xUpscale;
+    document.querySelector('[data-processing-mode="realesrgan-ncnn"]').hidden = !FEATURES.realEsrganNcnnUpscale;
     restorePanelWidths();
     restoreSettings();
     updateCrfValueLabel();

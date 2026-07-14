@@ -120,9 +120,13 @@
             <div class="resizer" data-resizer="right"></div>
 
             <section id="right-panel" class="panel">
-                <div class="field" id="video2x-feature" hidden>
-                    <label for="processing-mode-select">處理方式</label>
-                    <select id="processing-mode-select">
+                <div class="mode-selector" id="video2x-feature" hidden>
+                    <div class="mode-tabs" role="tablist" aria-label="處理方式">
+                        <button type="button" role="tab" data-processing-mode="compress" aria-selected="true">壓縮</button>
+                        <button type="button" role="tab" data-processing-mode="video2x" aria-selected="false">Video2X 放大</button>
+                        <button type="button" role="tab" data-processing-mode="realesrgan-ncnn" aria-selected="false">NCNN 放大</button>
+                    </div>
+                    <select id="processing-mode-select" hidden aria-hidden="true" tabindex="-1">
                         <option value="compress" title="使用 FFmpeg 進行一般影片壓縮。">FFmpeg 壓縮</option>
                         <option value="video2x" title="使用 Video2X 進行 AI 放大。">Video2X 放大</option>
                         <option value="realesrgan-ncnn" title="使用 Real-ESRGAN NCNN 進行 AI 放大。">NCNN 放大</option>

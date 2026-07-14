@@ -629,6 +629,9 @@ test('processing mode UI keeps AI engines and compression-only controls explicit
     assert.match(source, /getElementById\('video2x-settings-title'\)\.hidden = !aiMode/);
     assert.match(source, /getElementById\('compression-settings-title'\)\.hidden = aiMode/);
     assert.match(html, /id="install-ncnn"/);
+    assert.match(html, /data-processing-mode="compress"[^>]*>壓縮</);
+    assert.match(html, /data-processing-mode="video2x"[^>]*>Video2X 放大</);
+    assert.match(html, /data-processing-mode="realesrgan-ncnn"[^>]*>NCNN 放大</);
     assert.match(source, /getElementById\('install-ncnn'\)\.addEventListener\('click', \(\) =>/);
 });
 
