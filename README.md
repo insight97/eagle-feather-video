@@ -64,6 +64,7 @@ plugin.js
 - `js/ffmpeg-client.js`：ffprobe、FFmpeg 參數、壓縮、試壓及進度解析。
 - `js/temp-file-utils.js`：暫存檔的可等待刪除、Windows 鎖檔重試與啟動時孤兒檔清理。
 - `js/video-processing.js`：VideoProcessing 的取樣、正式 processing、AI pipeline、輸出驗證與暫存檔 ownership。
+- `js/processing-result-lifecycle.js`：processing result 的新增、覆蓋、捨棄、標籤重試與暫存檔 ownership。
 - `js/compression-scheduler.js`：批次佇列、並行數、取消與 session 狀態。
 - `js/preview-controller.js`：雙 buffer、同步播放、sample loop、seek、縮放與媒體資源管理。
 - `js/eagle-save-service.js`：新增、覆蓋、標籤儲存與 timeout reconciliation。

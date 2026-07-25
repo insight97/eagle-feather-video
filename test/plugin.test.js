@@ -11,6 +11,7 @@ const { ItemStateStore } = require('../js/item-state-store');
 const { CompressionScheduler } = require('../js/compression-scheduler');
 const { PreviewController } = require('../js/preview-controller');
 const { VideoProcessing, video2xResizeSettings } = require('../js/video-processing');
+const { ProcessingResultLifecycle } = require('../js/processing-result-lifecycle');
 const {
     FFmpegClient,
     customLongEdgeScaleFilter,
@@ -236,6 +237,141 @@ test('VideoProcessing cleans an unfinished output when an adapter fails', async 
     assert.deepEqual(deleted, ['/tmp/eagle-compress-clip-3.mp4']);
 });
 
+function processingResult(item, outputPath, overrides = {}) {
+    return {
+        item,
+        path: outputPath,
+        srcMeta: { width: 1280, height: 720, durationSec: 4, sizeBytes: 1000 },
+        outMeta: { width: 1280, height: 720, durationSec: 4, sizeBytes: 750 },
+        tagRules: { remove: ['待壓縮'], add: ['已壓縮'] },
+        resultLabel: '壓縮後',
+        processingMode: 'compress',
+        ...overrides,
+    };
+}
+
+test('processing result lifecycle retires replaced and discarded pending outputs', async () => {
+    const deleted = [];
+    const lifecycle = new ProcessingResultLifecycle({
+        saveAdapter: { async addFromPath() {} },
+        tempFiles: { deleteFile: (filePath) => { deleted.push(filePath); } },
+    });
+    const item = { id: 'lifecycle-1', name: 'clip', tags: ['待壓縮'] };
+
+    lifecycle.publish(processingResult(item, '/tmp/first.mp4'));
+    lifecycle.publish(processingResult(item, '/tmp/second.mp4'));
+    assert.deepEqual(deleted, ['/tmp/first.mp4']);
+    assert.equal(lifecycle.getPending(item.id).path, '/tmp/second.mp4');
+
+    await lifecycle.discard(item.id);
+    assert.deepEqual(deleted, ['/tmp/first.mp4', '/tmp/second.mp4']);
+    assert.equal(lifecycle.hasResults(), false);
+
+    const samePathDeleted = [];
+    const samePathLifecycle = new ProcessingResultLifecycle({
+        saveAdapter: { async addFromPath() {} },
+        tempFiles: { deleteFile: (filePath) => { samePathDeleted.push(filePath); } },
+    });
+    samePathLifecycle.publish(processingResult(item, '/tmp/reused.mp4'));
+    samePathLifecycle.publish(processingResult(item, '/tmp/reused.mp4'));
+    assert.deepEqual(samePathDeleted, []);
+});
+
+test('processing result lifecycle serializes one item save and owns saved output cleanup', async () => {
+    const deleted = [];
+    const gate = deferred();
+    const added = [];
+    const lifecycle = new ProcessingResultLifecycle({
+        saveAdapter: {
+            async addFromPath(filePath, options) {
+                added.push({ filePath, options });
+                await gate.promise;
+                return 'new-item-id';
+            },
+        },
+        tempFiles: { deleteFile: (filePath) => { deleted.push(filePath); } },
+    });
+    const item = {
+        id: 'lifecycle-2', name: 'clip', tags: ['待壓縮'], folders: ['folder'], annotation: 'note',
+    };
+    lifecycle.publish(processingResult(item, '/tmp/saved.mp4'));
+
+    const firstSave = lifecycle.save(item.id, 'new');
+    const secondSave = lifecycle.save(item.id, 'new');
+    assert.strictEqual(secondSave, firstSave);
+    assert.equal(lifecycle.hasActiveOperation(item.id), true);
+
+    gate.resolve();
+    const outcome = await firstSave;
+    assert.equal(outcome.status, 'saved');
+    assert.equal(lifecycle.getSaved(item.id).path, '/tmp/saved.mp4');
+    assert.deepEqual(added, [{
+        filePath: '/tmp/saved.mp4',
+        options: {
+            name: 'clip (compressed)',
+            tags: ['已壓縮'],
+            folders: ['folder'],
+            annotation: 'note',
+        },
+    }]);
+
+    await lifecycle.clearResults();
+    assert.deepEqual(deleted, ['/tmp/saved.mp4']);
+    assert.equal(lifecycle.hasResults(), false);
+});
+
+test('processing result lifecycle exposes partial tag failure and retries it', async () => {
+    const deleted = [];
+    let tagAttempts = 0;
+    const item = { id: 'lifecycle-3', name: 'clip', tags: ['待壓縮'] };
+    const lifecycle = new ProcessingResultLifecycle({
+        saveAdapter: {
+            async replaceFile() { return { item, reconciled: false }; },
+            async saveTags(target) {
+                tagAttempts++;
+                if (tagAttempts === 1) throw new Error('tag update failed');
+                assert.deepEqual(target.tags, ['已壓縮']);
+            },
+        },
+        tempFiles: { deleteFile: (filePath) => { deleted.push(filePath); } },
+    });
+    lifecycle.publish(processingResult(item, '/tmp/replaced.mp4'));
+
+    const outcome = await lifecycle.save(item.id, 'replace');
+    assert.equal(outcome.status, 'saved-tag-failed');
+    assert.equal(lifecycle.getSaved(item.id).path, '/tmp/replaced.mp4');
+    assert.deepEqual(item.tags, ['待壓縮']);
+    assert.deepEqual(lifecycle.getFailedTagUpdate(item.id).tags, ['已壓縮']);
+
+    const retry = await lifecycle.retryTagUpdate(item.id);
+    assert.equal(retry.status, 'tag-saved');
+    assert.equal(lifecycle.getFailedTagUpdate(item.id), null);
+    assert.deepEqual(item.tags, ['已壓縮']);
+
+    await lifecycle.remove(item.id);
+    assert.deepEqual(deleted, ['/tmp/replaced.mp4']);
+});
+
+test('processing result lifecycle does not let a late save delete a newer same-path result', async () => {
+    const deleted = [];
+    const gate = deferred();
+    const lifecycle = new ProcessingResultLifecycle({
+        saveAdapter: {
+            async addFromPath() { await gate.promise; },
+        },
+        tempFiles: { deleteFile: (filePath) => { deleted.push(filePath); } },
+    });
+    const item = { id: 'lifecycle-4', name: 'clip', tags: [] };
+    lifecycle.publish(processingResult(item, '/tmp/reused.mp4'));
+    const save = lifecycle.save(item.id, 'new');
+
+    lifecycle.publish(processingResult(item, '/tmp/reused.mp4', { resultLabel: '新的壓縮後' }));
+    gate.resolve();
+    await assert.rejects(save, /待存檔結果已變更/);
+    assert.equal(lifecycle.getPending(item.id).resultLabel, '新的壓縮後');
+    assert.deepEqual(deleted, []);
+});
+
 test('VideoProcessing runs the NCNN frame pipeline inside its implementation', async () => {
     const calls = [];
     const processing = new VideoProcessing({
@@ -306,6 +442,7 @@ function loadPluginLogic({ tempFileUtils } = {}) {
         CompressionScheduler,
         PreviewController,
         VideoProcessing,
+        ProcessingResultLifecycle,
         FFmpegClient: class {},
         Video2XClient: class {},
         FEATURES: { video2xUpscale: false },
