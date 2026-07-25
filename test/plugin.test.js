@@ -418,10 +418,11 @@ test('preview controller starts one sync loop and cancels its pending frame', ()
     assert.equal(callbacks.size, 1);
     callbacks.get(1)();
     assert.equal(ticks, 1);
-    assert.equal(controller.syncFrameId, 2);
+    assert.equal(callbacks.has(2), true);
+    assert.equal(controller.isSyncLoopRunning(), true);
     controller.stopSyncLoop();
     assert.deepEqual(cancelled, [2]);
-    assert.equal(controller.syncFrameId, null);
+    assert.equal(controller.isSyncLoopRunning(), false);
 });
 
 test('preview animation frame host methods retain their window receiver', () => {
@@ -475,10 +476,10 @@ function loadPluginLogic({ tempFileUtils } = {}) {
         currentPreviewWindow,
         deleteTempFile,
         getActiveTempCleanupCount: () => activeTempCleanupPromises.size,
-        getPreviewPairs: () => previewController.pairs,
+        getPreviewPairs: () => previewController.getPairs(),
         getSampleLoopState: () => ({
-            activePreviewPairIndex: previewController.activePairIndex,
-            preparedSamplePair: previewController.preparedSamplePair,
+            activePreviewPairIndex: previewController.getActivePairIndex(),
+            hasPreparedSamplePair: previewController.hasPreparedSamplePair(),
         }),
         invalidateSamplePreparation: () => previewController.invalidateSamplePreparation(),
         isVideoItem,
@@ -486,7 +487,7 @@ function loadPluginLogic({ tempFileUtils } = {}) {
         loopSamplePreview,
         metaLine,
         prepareSampleLoopPair,
-        getPreviewZoom: () => ({ ...previewController.zoom }),
+        getPreviewZoom: () => previewController.getZoom(),
         presentFirstPreviewFrame,
         primeFirstPreviewFrame,
         previewDriftPlaybackRate,
@@ -494,20 +495,24 @@ function loadPluginLogic({ tempFileUtils } = {}) {
         restorePreviewTime,
         seekPreviewTo,
         setPreviewTestState: (state) => {
-            previewMode = state.mode || 'normal';
-            currentSample = state.sample || null;
-            previewResultAvailable = !!state.resultAvailable;
+            previewController.exitSampleMode();
+            previewController.clearSample();
+            if (state.sample) {
+                previewController.setSample(state.sample);
+                if (state.mode === 'sample') previewController.enterSampleMode();
+            }
+            previewController.setResultAvailable(!!state.resultAvailable);
             previewController.setPairs([
                 { original: state.primary, result: state.result },
                 { original: state.buffer, result: state.resultBuffer || null },
             ]);
             const usesBuffer = state.original && state.original === state.buffer
                 || state.activeResult && state.activeResult === state.resultBuffer;
-            previewController.activePairIndex = usesBuffer ? 1 : 0;
+            previewController.activatePair(previewController.pairAt(usesBuffer ? 1 : 0));
             previewVideoOriginal = previewController.activePair().original;
             previewVideoResult = previewController.activePair().result;
-            previewController.durationSec = state.durationSec || 0;
-            previewController.zoom = state.zoom || { scale: 1, tx: 0, ty: 0 };
+            previewController.setDuration(state.durationSec || 0);
+            previewController.setZoom(state.zoom || { scale: 1, tx: 0, ty: 0 });
         },
         saveTagFieldsForMode,
         loadTagFieldsForMode,
@@ -1696,7 +1701,7 @@ test('stale sample preparation cannot publish a prepared pair', async () => {
     buffer.becomeReady();
     resultBuffer.becomeReady();
     assert.equal(await pending, false);
-    assert.equal(getSampleLoopState().preparedSamplePair, null);
+    assert.equal(getSampleLoopState().hasPreparedSamplePair, false);
     assert.equal(takePreparedSamplePair(), null);
 });
 

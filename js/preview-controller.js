@@ -1,10 +1,13 @@
 (() => {
 class PreviewController {
     constructor({ mediaReadyTimeoutMs = 10000 } = {}) {
-        this.pairs = [];
-        this.activePairIndex = 0;
-        this.zoom = { scale: 1, tx: 0, ty: 0 };
-        this.durationSec = 0;
+        this._pairs = [];
+        this._activePairIndex = 0;
+        this._zoom = { scale: 1, tx: 0, ty: 0 };
+        this._durationSec = 0;
+        this._mode = 'normal';
+        this._sample = null;
+        this._resultAvailable = false;
         this.mediaReadyTimeoutMs = mediaReadyTimeoutMs;
         this.pendingReadyCancels = {
             playback: new Set(),
@@ -12,32 +15,77 @@ class PreviewController {
             resync: new Set(),
         };
         this.playRequestId = 0;
-        this.playPending = false;
+        this._playPending = false;
         this.samplePreparationGeneration = 0;
-        this.preparedSamplePair = null;
+        this._preparedSamplePair = null;
         this.sampleLoopInProgress = false;
         this.resyncInProgress = false;
-        this.syncFrameId = null;
+        this._syncFrameId = null;
         this.cancelSyncFrame = null;
+        this.presentedMediaTimes = new WeakMap();
+        this._cancelPresentedFrameWait = null;
     }
 
     setPairs(pairs, activeIndex = 0) {
-        this.pairs = pairs;
-        this.activePairIndex = activeIndex;
+        this._pairs = pairs;
+        this._activePairIndex = activeIndex;
         return this.activePair();
     }
 
-    activePair() { return this.pairs[this.activePairIndex]; }
-    inactivePair() { return this.pairs[this.activePairIndex === 0 ? 1 : 0]; }
-    originalVideos() { return this.pairs.map((pair) => pair.original).filter(Boolean); }
-    resultVideos() { return this.pairs.map((pair) => pair.result).filter(Boolean); }
+    getPairs() { return [...this._pairs]; }
+    pairAt(index) { return this._pairs[index] || null; }
+    activePair() { return this._pairs[this._activePairIndex] || null; }
+    inactivePair() { return this._pairs[this._activePairIndex === 0 ? 1 : 0] || null; }
+    getActivePairIndex() { return this._activePairIndex; }
+    findPairByOriginal(video) {
+        return this._pairs.find((pair) => pair.original === video) || null;
+    }
+    originalVideos() { return this._pairs.map((pair) => pair.original).filter(Boolean); }
+    resultVideos() { return this._pairs.map((pair) => pair.result).filter(Boolean); }
     allVideos() { return [...this.originalVideos(), ...this.resultVideos()]; }
+    isSyncLoopRunning() { return this._syncFrameId !== null; }
+    isPlayPending() { return this._playPending; }
+    hasPreparedSamplePair() { return !!this._preparedSamplePair; }
+
+    getZoom() { return { ...this._zoom }; }
+    setZoom(zoom) {
+        this._zoom = { scale: zoom.scale, tx: zoom.tx, ty: zoom.ty };
+        return this.getZoom();
+    }
+    setZoomTranslation(tx, ty) {
+        this._zoom.tx = tx;
+        this._zoom.ty = ty;
+        return this.getZoom();
+    }
+
+    setDuration(durationSec) { this._durationSec = Number(durationSec) || 0; }
+    getSample() { return this._sample; }
+    setSample(sample) { this._sample = sample; return sample; }
+    clearSample() {
+        const sample = this._sample;
+        this._sample = null;
+        if (this.isSampleMode()) this.exitSampleMode();
+        return sample;
+    }
+    enterSampleMode() {
+        if (!this._sample) return false;
+        this._mode = 'sample';
+        this._resultAvailable = true;
+        return true;
+    }
+    exitSampleMode() {
+        this._mode = 'normal';
+        this._resultAvailable = false;
+    }
+    isSampleMode() { return this._mode === 'sample'; }
+    setResultAvailable(resultAvailable) { this._resultAvailable = !!resultAvailable; }
+    hasResult() { return this._resultAvailable; }
 
     activatePair(pair) {
-        const index = this.pairs.indexOf(pair);
+        const index = this._pairs.indexOf(pair);
         if (index === -1) return null;
-        this.activePairIndex = index;
-        for (const candidate of this.pairs) {
+        this._activePairIndex = index;
+        for (const candidate of this._pairs) {
             const hidden = candidate !== pair;
             if (candidate.original) candidate.original.hidden = hidden;
             if (candidate.result) candidate.result.hidden = hidden;
@@ -46,36 +94,38 @@ class PreviewController {
     }
 
     resetZoom() {
-        this.zoom = { scale: 1, tx: 0, ty: 0 };
-        return this.zoom;
+        this._zoom = { scale: 1, tx: 0, ty: 0 };
+        return this.getZoom();
     }
 
     zoomBy(factor) {
-        const previousScale = this.zoom.scale;
+        const previousScale = this._zoom.scale;
         const scale = Math.min(12, Math.max(1, previousScale * factor));
         if (scale === 1) {
-            this.zoom.tx = 0;
-            this.zoom.ty = 0;
+            this._zoom.tx = 0;
+            this._zoom.ty = 0;
         } else if (previousScale > 0) {
             const ratio = scale / previousScale;
-            this.zoom.tx *= ratio;
-            this.zoom.ty *= ratio;
+            this._zoom.tx *= ratio;
+            this._zoom.ty *= ratio;
         }
-        this.zoom.scale = scale;
-        return this.zoom;
+        this._zoom.scale = scale;
+        return this.getZoom();
     }
 
     panBy(dx, dy) {
-        this.zoom.tx += dx;
-        this.zoom.ty += dy;
-        return this.zoom;
+        this._zoom.tx += dx;
+        this._zoom.ty += dy;
+        return this.getZoom();
     }
 
-    currentWindow({ mode, sample, mediaDuration }) {
-        if (mode === 'sample' && sample) return { start: sample.start, duration: sample.duration };
+    currentWindow(mediaDuration) {
+        if (this.isSampleMode() && this._sample) {
+            return { start: this._sample.start, duration: this._sample.duration };
+        }
         return {
             start: 0,
-            duration: Number.isFinite(mediaDuration) && mediaDuration > 0 ? mediaDuration : this.durationSec,
+            duration: Number.isFinite(mediaDuration) && mediaDuration > 0 ? mediaDuration : this._durationSec,
         };
     }
 
@@ -84,8 +134,8 @@ class PreviewController {
         return Math.min(1.05, Math.max(0.95, 1 + drift * 0.2));
     }
 
-    updateAudioSource({ resultAvailable, resultHasAudio }) {
-        const useResultAudio = resultAvailable && resultHasAudio;
+    updateAudioSource({ resultHasAudio }) {
+        const useResultAudio = this._resultAvailable && resultHasAudio;
         this.originalVideos().forEach((video) => { video.muted = useResultAudio; });
         this.resultVideos().forEach((video) => { video.muted = !useResultAudio; });
     }
@@ -105,15 +155,15 @@ class PreviewController {
         });
     }
 
-    seek(seconds, { resultAvailable, mode = 'normal', sample = null, tolerance = 0.001 } = {}) {
+    seek(seconds, { tolerance = 0.001 } = {}) {
         const pair = this.activePair();
         if (!pair?.original) return;
         pair.original.playbackRate = 1;
         this._setTime(pair.original, seconds, tolerance);
         if (!pair.result) return;
         pair.result.playbackRate = 1;
-        if (resultAvailable) {
-            const resultSeconds = mode === 'sample' && sample ? seconds - sample.start : seconds;
+        if (this._resultAvailable && (!this.isSampleMode() || this._sample)) {
+            const resultSeconds = this.isSampleMode() ? seconds - this._sample.start : seconds;
             this._setTime(pair.result, resultSeconds, tolerance);
         }
     }
@@ -170,25 +220,61 @@ class PreviewController {
         for (const cancel of Array.from(pendingCancels)) cancel();
     }
 
+    trackPresentedFrames(video) {
+        if (typeof video.requestVideoFrameCallback !== 'function') return;
+        const track = (_now, metadata) => {
+            this.presentedMediaTimes.set(video, metadata.mediaTime);
+            video.requestVideoFrameCallback(track);
+        };
+        video.requestVideoFrameCallback(track);
+    }
+
+    presentedVideoTime(video) {
+        if (video.paused || video.seeking) return video.currentTime;
+        return this.presentedMediaTimes.get(video) ?? video.currentTime;
+    }
+
+    waitForPresentedFrame(video) {
+        if (typeof video.requestVideoFrameCallback !== 'function') return Promise.resolve();
+
+        return new Promise((resolve) => {
+            let frameCallbackId;
+            const finish = () => {
+                if (frameCallbackId !== undefined && typeof video.cancelVideoFrameCallback === 'function') {
+                    video.cancelVideoFrameCallback(frameCallbackId);
+                }
+                if (this._cancelPresentedFrameWait === finish) this._cancelPresentedFrameWait = null;
+                resolve();
+            };
+            this._cancelPresentedFrameWait?.();
+            this._cancelPresentedFrameWait = finish;
+            frameCallbackId = video.requestVideoFrameCallback(finish);
+        });
+    }
+
+    cancelPresentedFrameWait() {
+        this._cancelPresentedFrameWait?.();
+    }
+
     beginPlayRequest() {
-        this.playPending = true;
+        this._playPending = true;
         return ++this.playRequestId;
     }
 
     invalidatePlayRequest() {
-        this.playPending = false;
+        this._playPending = false;
         this.playRequestId++;
     }
 
     isCurrentPlayRequest(requestId) { return requestId === this.playRequestId; }
 
     finishPlayRequest(requestId) {
-        if (this.isCurrentPlayRequest(requestId)) this.playPending = false;
+        if (this.isCurrentPlayRequest(requestId)) this._playPending = false;
     }
 
     invalidateSamplePreparation() {
         this.samplePreparationGeneration++;
-        this.preparedSamplePair = null;
+        this._preparedSamplePair = null;
         this.cancelReadyWaits('preparation');
     }
 
@@ -196,11 +282,12 @@ class PreviewController {
         return !!sample && String(sample.sourceExt || '').toLowerCase() !== 'webm';
     }
 
-    async prepareSamplePair({ sample, activeOriginal, originalSrc, resultSrc, primeOriginal, getCurrentSample }) {
+    async prepareSamplePair({ activeOriginal, originalSrc, resultSrc, primeOriginal }) {
         this.cancelReadyWaits('preparation');
         const generation = this.samplePreparationGeneration;
         const pair = this.inactivePair();
-        this.preparedSamplePair = null;
+        const sample = this._sample;
+        this._preparedSamplePair = null;
         if (!pair || !this.shouldUseSampleBuffer(sample)) {
             for (const video of [pair?.original, pair?.result].filter(Boolean)) {
                 video.removeAttribute('src');
@@ -221,30 +308,32 @@ class PreviewController {
         try {
             await Promise.all([pair.original, pair.result].map((video) => this.waitForReady(video, 'preparation')));
             if (generation !== this.samplePreparationGeneration
-                || sample !== getCurrentSample()
+                || sample !== this._sample
                 || pair.original === activeOriginal) return false;
-            this.preparedSamplePair = pair;
+            this._preparedSamplePair = pair;
             return true;
         } catch (_) {
             return false;
         }
     }
 
-    takePreparedSamplePair(sample, activeOriginal) {
-        const pair = this.preparedSamplePair;
+    takePreparedSamplePair(activeOriginal) {
+        const sample = this._sample;
+        const pair = this._preparedSamplePair;
         if (!pair || !sample || pair.original === activeOriginal) return null;
         const ready = [pair.original, pair.result].every((video) => (
             video.readyState >= video.HAVE_FUTURE_DATA && !video.seeking
         ));
         if (!ready || Math.abs(pair.original.currentTime - sample.start) > 0.1 || pair.result.currentTime > 0.1) return null;
-        this.preparedSamplePair = null;
+        this._preparedSamplePair = null;
         return pair;
     }
 
-    async loopSample({ mode, sample, activeOriginal, pause, activatePair, seek, play, prepareNext }) {
-        if (this.sampleLoopInProgress || mode !== 'sample' || !sample) return;
+    async loopSample({ activeOriginal, pause, activatePair, seek, play, prepareNext }) {
+        const sample = this._sample;
+        if (this.sampleLoopInProgress || !this.isSampleMode() || !sample) return;
         this.sampleLoopInProgress = true;
-        const wasPlaying = this.playPending || !activeOriginal.paused;
+        const wasPlaying = this._playPending || !activeOriginal.paused;
         pause();
         const nextPair = this.takePreparedSamplePair(sample, activeOriginal);
         if (nextPair) activatePair(nextPair);
@@ -257,18 +346,18 @@ class PreviewController {
         }
     }
 
-    async playInSync({ resultAvailable, waitForPresentedFrame, onTimeout, onStateChange }) {
+    async playInSync({ onTimeout, onStateChange }) {
         const pair = this.activePair();
         if (!pair?.original) return;
-        const videos = resultAvailable && pair.result ? [pair.original, pair.result] : [pair.original];
+        const videos = this._resultAvailable && pair.result ? [pair.original, pair.result] : [pair.original];
         const requestId = this.beginPlayRequest();
         onStateChange?.();
         try {
             await Promise.all(videos.map((video) => this.waitForReady(video, 'playback')));
             if (!this.isCurrentPlayRequest(requestId)) return;
-            if (resultAvailable && pair.result) {
+            if (this._resultAvailable && pair.result) {
                 await pair.result.play();
-                await waitForPresentedFrame(pair.result);
+                await this.waitForPresentedFrame(pair.result);
                 if (!this.isCurrentPlayRequest(requestId)) {
                     pair.result.pause();
                     return;
@@ -295,7 +384,7 @@ class PreviewController {
         const pair = this.activePair();
         if (!pair?.original || !pair.result) return;
         this.resyncInProgress = true;
-        const wasPlaying = this.playPending || !pair.original.paused;
+        const wasPlaying = this._playPending || !pair.original.paused;
         pair.original.pause();
         pair.result.pause();
         this._setTime(pair.original, originalTime, 0.001);
@@ -311,20 +400,20 @@ class PreviewController {
     }
 
     startSyncLoop({ requestFrame, cancelFrame, onTick }) {
-        if (this.syncFrameId !== null) return;
+        if (this._syncFrameId !== null) return;
         this.cancelSyncFrame = cancelFrame;
         const tick = () => {
-            if (this.syncFrameId === null) return;
+            if (this._syncFrameId === null) return;
             onTick();
-            if (this.syncFrameId === null) return;
-            this.syncFrameId = requestFrame(tick);
+            if (this._syncFrameId === null) return;
+            this._syncFrameId = requestFrame(tick);
         };
-        this.syncFrameId = requestFrame(tick);
+        this._syncFrameId = requestFrame(tick);
     }
 
     stopSyncLoop() {
-        if (this.syncFrameId !== null) this.cancelSyncFrame?.(this.syncFrameId);
-        this.syncFrameId = null;
+        if (this._syncFrameId !== null) this.cancelSyncFrame?.(this._syncFrameId);
+        this._syncFrameId = null;
         this.cancelSyncFrame = null;
     }
 }

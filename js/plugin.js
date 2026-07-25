@@ -55,10 +55,6 @@ const previewController = new PreviewController();
 let previewVideoOriginal = null;
 let previewVideoResult = null;
 let previewSeeking = false; // true while the user is dragging the shared seek bar, so timeupdate doesn't fight the drag
-let previewMode = 'normal'; // 'normal' | 'sample' -- see enterSamplePreview()/exitSamplePreview()
-let currentSample = null; // sample path/timeline/audio plus source format used by the loop strategy
-const previewPresentedMediaTimes = new WeakMap();
-let cancelPendingFrameWait = null;
 let previewFramePriming = false;
 const compressionScheduler = new CompressionScheduler({
     runJob: ({ item, settings }, signal) => processOneItem(item, settings, signal),
@@ -675,8 +671,6 @@ function probeOriginal(item) {
 
 // ---- middle panel: synced dual video preview (original + result) ----
 
-let previewResultAvailable = false; // whether the currently active item has a compressed result to show/sync
-
 function selectItem(itemId) {
     activeItemId = itemId;
     itemRows.forEach((li, id) => li.classList.toggle('active', id === itemId));
@@ -745,7 +739,7 @@ const PREVIEW_ZOOM_FACTOR = 1.35; // multiplicative step per wheel tick
 const PREVIEW_KEYBOARD_PAN_STEP = 120;
 
 function applyPreviewZoom() {
-    const { scale, tx, ty } = previewController.zoom;
+    const { scale, tx, ty } = previewController.getZoom();
     const transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
     allPreviewVideos().forEach((video) => { video.style.transform = transform; });
 }
@@ -783,13 +777,14 @@ function setupPreviewDrag(viewport) {
         onStart: (event) => {
             startX = event.clientX;
             startY = event.clientY;
-            originTx = previewController.zoom.tx;
-            originTy = previewController.zoom.ty;
+            ({ tx: originTx, ty: originTy } = previewController.getZoom());
             viewport.classList.add('dragging');
         },
         onMove: (event) => {
-            previewController.zoom.tx = originTx + (event.clientX - startX);
-            previewController.zoom.ty = originTy + (event.clientY - startY);
+            previewController.setZoomTranslation(
+                originTx + (event.clientX - startX),
+                originTy + (event.clientY - startY),
+            );
             applyPreviewZoom();
         },
         onEnd: () => viewport.classList.remove('dragging'),
@@ -800,7 +795,7 @@ function setupPreviewDrag(viewport) {
 
 function updatePreviewPlayPauseIcon() {
     const button = document.getElementById('preview-play-pause');
-    const state = previewVideoOriginal.paused && !previewController.playPending ? 'play' : 'pause';
+    const state = previewVideoOriginal.paused && !previewController.isPlayPending() ? 'play' : 'pause';
     const label = state === 'play' ? '播放' : '暫停';
     button.dataset.state = state;
     button.setAttribute('aria-label', label);
@@ -808,7 +803,7 @@ function updatePreviewPlayPauseIcon() {
 }
 
 function updatePreviewAudioSource(resultHasAudio) {
-    previewController.updateAudioSource({ resultAvailable: previewResultAvailable, resultHasAudio });
+    previewController.updateAudioSource({ resultHasAudio });
 }
 
 // A readyState check alone is insufficient after assigning currentTime:
@@ -827,35 +822,15 @@ function cancelPendingVideoReadyWaits(scope = 'playback') {
 // Waiting for the video-frame callback prevents the freshly encoded side from
 // visibly starting behind an original whose paused frame is already rendered.
 function waitForPresentedVideoFrame(video) {
-    if (typeof video.requestVideoFrameCallback !== 'function') return Promise.resolve();
-
-    return new Promise((resolve) => {
-        let frameCallbackId;
-        const finish = () => {
-            if (frameCallbackId !== undefined && typeof video.cancelVideoFrameCallback === 'function') {
-                video.cancelVideoFrameCallback(frameCallbackId);
-            }
-            if (cancelPendingFrameWait === finish) cancelPendingFrameWait = null;
-            resolve();
-        };
-        cancelPendingFrameWait?.();
-        cancelPendingFrameWait = finish;
-        frameCallbackId = video.requestVideoFrameCallback(finish);
-    });
+    return previewController.waitForPresentedFrame(video);
 }
 
 function trackPresentedVideoFrames(video) {
-    if (typeof video.requestVideoFrameCallback !== 'function') return;
-    const track = (_now, metadata) => {
-        previewPresentedMediaTimes.set(video, metadata.mediaTime);
-        video.requestVideoFrameCallback(track);
-    };
-    video.requestVideoFrameCallback(track);
+    previewController.trackPresentedFrames(video);
 }
 
 function presentedVideoTime(video) {
-    if (video.paused || video.seeking) return video.currentTime;
-    return previewPresentedMediaTimes.get(video) ?? video.currentTime;
+    return previewController.presentedVideoTime(video);
 }
 
 function originalPreviewVideos() {
@@ -888,7 +863,7 @@ function activatePreviewPair(pair) {
 }
 
 function activateOriginalPreviewVideo(video) {
-    const pair = previewController.pairs.find((candidate) => candidate.original === video);
+    const pair = previewController.findPairByOriginal(video);
     if (pair) activatePreviewPair(pair);
 }
 
@@ -930,12 +905,12 @@ async function presentFirstPreviewFrame(video) {
 }
 
 function primeSampleOriginal(video) {
-    if (!video || !currentSample) return;
-    const sample = currentSample;
+    const sample = previewController.getSample();
+    if (!video || !sample) return;
     video.pause();
     video.playbackRate = 1;
     const seekToSampleStart = () => {
-        if (currentSample === sample) setVideoTime(video, sample.start, 0.01);
+        if (previewController.getSample() === sample) setVideoTime(video, sample.start, 0.01);
     };
     if (video.readyState === video.HAVE_NOTHING) {
         video.addEventListener('loadedmetadata', seekToSampleStart, { once: true });
@@ -945,14 +920,13 @@ function primeSampleOriginal(video) {
 }
 
 async function prepareSampleLoopPair() {
-    const sample = currentSample;
+    const sample = previewController.getSample();
+    if (!sample) return false;
     return previewController.prepareSamplePair({
-        sample,
         activeOriginal: previewVideoOriginal,
         originalSrc: previewVideoOriginal.currentSrc || previewVideoOriginal.src,
         resultSrc: fileUrlFor(sample.path),
         primeOriginal: primeSampleOriginal,
-        getCurrentSample: () => currentSample,
     });
 }
 
@@ -961,14 +935,14 @@ function shouldUseSampleLoopBuffer(sample) {
 }
 
 function takePreparedSamplePair() {
-    return previewController.takePreparedSamplePair(currentSample, previewVideoOriginal);
+    return previewController.takePreparedSamplePair(previewVideoOriginal);
 }
 
 function pausePreviewPlayback() {
     previewController.invalidatePlayRequest();
     cancelPendingVideoReadyWaits('playback');
     cancelPendingVideoReadyWaits('resync');
-    cancelPendingFrameWait?.();
+    previewController.cancelPresentedFrameWait();
     previewController.pause();
     updatePreviewPlayPauseIcon();
 }
@@ -981,15 +955,13 @@ function releasePreviewMediaSources() {
 
 async function playPreviewInSync() {
     return previewController.playInSync({
-        resultAvailable: previewResultAvailable,
-        waitForPresentedFrame: waitForPresentedVideoFrame,
         onTimeout: () => log('預覽載入逾時，請確認影片格式是否受支援'),
         onStateChange: updatePreviewPlayPauseIcon,
     });
 }
 
 function togglePreviewPlayPause() {
-    if (previewController.playPending || !previewVideoOriginal.paused) {
+    if (previewController.isPlayPending() || !previewVideoOriginal.paused) {
         pausePreviewPlayback();
     } else {
         playPreviewInSync();
@@ -1001,15 +973,11 @@ function togglePreviewPlayPause() {
 // slice while comparing a size-estimate sample (see enterSamplePreview()).
 function currentPreviewWindow() {
     const mediaDuration = previewVideoOriginal.duration;
-    return previewController.currentWindow({ mode: previewMode, sample: currentSample, mediaDuration });
+    return previewController.currentWindow(mediaDuration);
 }
 
 function seekPreviewTo(seconds) {
-    previewController.seek(seconds, {
-        resultAvailable: previewResultAvailable,
-        mode: previewMode,
-        sample: currentSample,
-    });
+    previewController.seek(seconds);
 }
 
 function previewDriftPlaybackRate(drift) {
@@ -1041,8 +1009,6 @@ function handlePreviewSeekInput() {
 // check cannot start a second overlapping seek/play cycle.
 async function loopSamplePreview() {
     return previewController.loopSample({
-        mode: previewMode,
-        sample: currentSample,
         activeOriginal: previewVideoOriginal,
         // Pause before seeking so the rAF drift loop cannot race the source
         // seek and repeatedly pull the result back to the old end position.
@@ -1051,7 +1017,7 @@ async function loopSamplePreview() {
         seek: seekPreviewTo,
         play: playPreviewInSync,
         prepareNext: () => {
-            if (previewMode === 'sample' && currentSample) prepareSampleLoopPair();
+            if (previewController.isSampleMode() && previewController.getSample()) prepareSampleLoopPair();
         },
     });
 }
@@ -1060,7 +1026,7 @@ async function loopSamplePreview() {
 // instead of the video element's native `loop` attribute so an available
 // result preview restarts on the same frame as the original.
 async function loopFullPreview() {
-    if (previewMode !== 'normal') return;
+    if (previewController.isSampleMode()) return;
     pausePreviewPlayback();
     seekPreviewTo(0);
     await playPreviewInSync();
@@ -1077,7 +1043,7 @@ function handlePreviewTimeUpdate() {
     // The original is the master clock. Its sample boundary is the primary
     // loop signal; the result's ended event below remains a fallback for
     // small container-duration differences.
-    if (previewMode === 'sample' && duration > 0 && relativeTime >= duration) {
+    if (previewController.isSampleMode() && duration > 0 && relativeTime >= duration) {
         loopSamplePreview();
         return;
     }
@@ -1087,9 +1053,9 @@ function handlePreviewTimeUpdate() {
     }
     document.getElementById('preview-time').textContent = `${formatDuration(relativeTime)} / ${formatDuration(duration)}`;
 
-    if (previewResultAvailable) {
+    if (previewController.hasResult()) {
         const originalPresentedTime = presentedVideoTime(previewVideoOriginal);
-        const targetResultTime = previewMode === 'sample'
+        const targetResultTime = previewController.isSampleMode()
             ? clamp(originalPresentedTime - start, 0, duration || 0)
             : originalPresentedTime;
         const drift = targetResultTime - presentedVideoTime(previewVideoResult);
@@ -1128,10 +1094,8 @@ function shouldLoopSampleResult(video) {
 // ---- sample-estimate comparison mode ----
 
 function discardCurrentSample() {
-    if (!currentSample) return Promise.resolve();
-    const samplePath = currentSample.path;
-    currentSample = null;
-    return deleteTempFile(samplePath);
+    const sample = previewController.clearSample();
+    return sample ? deleteTempFile(sample.path) : Promise.resolve();
 }
 
 function updateSampleButtonState() {
@@ -1140,7 +1104,7 @@ function updateSampleButtonState() {
     if (currentEstimateAbortController) {
         button.textContent = aiMode ? '取消 AI 測試' : '取消測試壓縮';
     } else {
-        button.textContent = previewMode === 'sample'
+        button.textContent = previewController.isSampleMode()
             ? '結束測試比對'
             : aiMode ? '測試 AI 放大' : '測試壓縮';
     }
@@ -1162,8 +1126,8 @@ function setEstimateResult(itemId, text) {
 // (see currentPreviewWindow()). Not a "pending result" -- there's nothing
 // real to save, so the save/discard row stays hidden the whole time.
 function enterSamplePreview() {
-    if (!currentSample) return;
-    previewMode = 'sample';
+    const sample = previewController.getSample();
+    if (!previewController.enterSampleMode()) return;
 
     const item = selectedItems.find((it) => it.id === activeItemId);
     document.getElementById('preview-title').textContent = item ? `${previewTitleText(item)}（試壓片段比對中）` : '';
@@ -1171,18 +1135,17 @@ function enterSamplePreview() {
     document.getElementById('preview-actions').hidden = true;
     document.getElementById('preview-compare').hidden = true;
     document.getElementById('preview-tag-result').textContent = '試壓片段';
-    document.getElementById('preview-meta-result').textContent = metaLine(currentSample.meta)
-        || formatDuration(currentSample.duration);
+    document.getElementById('preview-meta-result').textContent = metaLine(sample.meta)
+        || formatDuration(sample.duration);
 
     document.getElementById('preview-result-placeholder').hidden = true;
     previewVideoResult.hidden = false;
-    previewVideoResult.src = fileUrlFor(currentSample.path);
-    previewResultAvailable = true;
-    updatePreviewAudioSource(currentSample.hasAudio);
+    previewVideoResult.src = fileUrlFor(sample.path);
+    updatePreviewAudioSource(sample.hasAudio);
 
     applyPreviewZoom();
     pausePreviewPlayback();
-    seekPreviewTo(currentSample.start);
+    seekPreviewTo(sample.start);
     previewController.invalidateSamplePreparation();
     prepareSampleLoopPair();
     updatePreviewPlayPauseIcon();
@@ -1191,7 +1154,7 @@ function enterSamplePreview() {
 function resetSampleMode() {
     previewController.invalidateSamplePreparation();
     cancelPendingVideoReadyWaits('preparation');
-    previewMode = 'normal';
+    previewController.exitSampleMode();
     updateSampleButtonState();
     discardCurrentSample();
 }
@@ -1200,7 +1163,7 @@ function resetSampleMode() {
 // result, or original-only) -- renderActivePreview() derives that fresh
 // rather than trying to restore a snapshot of "what it looked like before".
 function exitSamplePreview() {
-    if (previewMode !== 'sample') return;
+    if (!previewController.isSampleMode()) return;
     const resumeTime = previewVideoOriginal.currentTime;
     resetSampleMode();
     renderActivePreview(resumeTime, true);
@@ -1209,7 +1172,7 @@ function exitSamplePreview() {
 function renderActivePreview(resumeTime = null, preserveZoom = false) {
     // Any other reason to re-render (item switch, a real result arriving,
     // save/discard, etc.) invalidates whatever sample was being compared.
-    if (previewMode === 'sample') resetSampleMode();
+    if (previewController.isSampleMode()) resetSampleMode();
 
     const title = document.getElementById('preview-title');
     const emptyPlaceholder = document.getElementById('preview-empty-placeholder');
@@ -1223,8 +1186,8 @@ function renderActivePreview(resumeTime = null, preserveZoom = false) {
     const metaOriginal = document.getElementById('preview-meta-original');
     const metaResult = document.getElementById('preview-meta-result');
 
-    const primaryPair = previewController.pairs[0];
-    const bufferPair = previewController.pairs[1];
+    const primaryPair = previewController.pairAt(0);
+    const bufferPair = previewController.pairAt(1);
     activatePreviewPair(primaryPair);
     if (preserveZoom) applyPreviewZoom();
     else resetPreviewZoom();
@@ -1232,7 +1195,7 @@ function renderActivePreview(resumeTime = null, preserveZoom = false) {
 
     const item = selectedItems.find((it) => it.id === activeItemId);
     if (!item) {
-        previewController.durationSec = 0;
+        previewController.setDuration(0);
         document.getElementById('estimate-size-result').textContent = '';
         document.getElementById('estimate-size-result').classList.remove('larger');
         title.textContent = '選擇左側影片以預覽';
@@ -1244,7 +1207,7 @@ function renderActivePreview(resumeTime = null, preserveZoom = false) {
         compare.hidden = true;
         actions.hidden = true;
         releasePreviewMediaSources();
-        previewResultAvailable = false;
+        previewController.setResultAvailable(false);
         updatePreviewAudioSource(false);
         return;
     }
@@ -1270,7 +1233,7 @@ function renderActivePreview(resumeTime = null, preserveZoom = false) {
     document.getElementById('preview-tag-result').textContent = result?.resultLabel || '壓縮後'; // undo enterSamplePreview()'s relabel, if any
 
     title.textContent = previewTitleText(item);
-    previewController.durationSec = 0;
+    previewController.setDuration(0);
     document.getElementById('preview-seek').value = '0';
     document.getElementById('preview-time').textContent = '0:00 / 0:00';
     updatePreviewPlayPauseIcon();
@@ -1304,7 +1267,7 @@ function renderActivePreview(resumeTime = null, preserveZoom = false) {
     metaOriginal.textContent = '讀取中...';
     probeOriginal(item).then((srcMeta) => {
         if (activeItemId !== requestedItemId) return; // selection moved on before this resolved
-        previewController.durationSec = srcMeta.durationSec || 0;
+        previewController.setDuration(srcMeta.durationSec || 0);
         metaOriginal.textContent = metaLine({ ...srcMeta, sizeBytes: item.size });
         handlePreviewTimeUpdate();
     }).catch(() => {
@@ -1312,7 +1275,7 @@ function renderActivePreview(resumeTime = null, preserveZoom = false) {
         metaOriginal.textContent = '讀取影片資訊失敗';
     });
 
-    previewResultAvailable = !!result;
+    previewController.setResultAvailable(!!result);
     updatePreviewAudioSource(!!result?.outMeta?.audioCodec);
     if (result) {
         resultPlaceholder.hidden = true;
@@ -1443,7 +1406,7 @@ function removeSelectedItemsFromList() {
     const removesActiveItem = removableIds.has(activeItemId);
     if (removesActiveItem) {
         currentEstimateAbortController?.abort();
-        if (previewMode === 'sample') resetSampleMode();
+        if (previewController.isSampleMode()) resetSampleMode();
         releasePreviewMediaSources();
     }
 
@@ -1533,7 +1496,7 @@ function showPreview(item, outputPath, { srcMeta, outMeta, tagRules, resultLabel
     // A full encode may finish while the user is comparing a sample in a
     // separate FFmpeg process. Keep the sample visible; exiting sample mode
     // will render the newly completed pending result.
-    if (item.id === activeItemId && previewMode !== 'sample') renderActivePreview();
+    if (item.id === activeItemId && !previewController.isSampleMode()) renderActivePreview();
 }
 
 function setPreviewActionsDisabled(disabled) {
@@ -1947,7 +1910,7 @@ async function estimateActiveItemSize() {
         }
 
         void discardCurrentSample(); // replace whatever sample (if any) was already loaded
-        currentSample = {
+        previewController.setSample({
             itemId: item.id,
             path: result.samplePath,
             start: result.sampleStart,
@@ -1955,7 +1918,7 @@ async function estimateActiveItemSize() {
             hasAudio: result.hasAudio ?? (settings.audioMode !== 'remove' && !!srcMeta.audioCodec),
             sourceExt: item.ext,
             meta: sampleMeta,
-        };
+        });
 
         const originalBytes = item.size;
         const sizeChange = calculateSizeChange(originalBytes, result.estimatedBytes);
@@ -2123,7 +2086,7 @@ function setupCompressionEvents() {
             button.disabled = true;
             return;
         }
-        if (previewMode === 'sample') {
+        if (previewController.isSampleMode()) {
             exitSamplePreview();
             return;
         }
@@ -2207,7 +2170,7 @@ eagle.onPluginCreate(async (plugin) => {
             result: document.getElementById('preview-video-result-buffer'),
         },
     ]);
-    activatePreviewPair(previewController.pairs[0]);
+    activatePreviewPair(previewController.pairAt(0));
     allPreviewVideos().forEach(trackPresentedVideoFrames);
     document.getElementById('video2x-feature').hidden = !FEATURES.video2xUpscale && !FEATURES.realEsrganNcnnUpscale;
     document.querySelector('[data-processing-mode="video2x"]').hidden = !FEATURES.video2xUpscale;
@@ -2247,7 +2210,7 @@ eagle.onPluginCreate(async (plugin) => {
         });
         video.addEventListener('ended', () => {
             if (video !== previewVideoOriginal) return;
-            if (previewMode === 'sample' && currentSample) {
+            if (previewController.isSampleMode() && previewController.getSample()) {
                 loopSamplePreview();
                 return;
             }
@@ -2256,10 +2219,10 @@ eagle.onPluginCreate(async (plugin) => {
         // The rAF sync loop owns updates during playback. timeupdate still
         // handles paused scrubbing for whichever original buffer is visible.
         video.addEventListener('timeupdate', () => {
-            if (video === previewVideoOriginal && previewController.syncFrameId === null) handlePreviewTimeUpdate();
+            if (video === previewVideoOriginal && !previewController.isSyncLoopRunning()) handlePreviewTimeUpdate();
         });
         video.addEventListener('durationchange', () => {
-            if (video === previewVideoOriginal && previewMode === 'normal') handlePreviewTimeUpdate();
+            if (video === previewVideoOriginal && !previewController.isSampleMode()) handlePreviewTimeUpdate();
         });
     });
     // Fallback loop signal when the encoded clip is fractionally shorter
@@ -2269,7 +2232,7 @@ eagle.onPluginCreate(async (plugin) => {
     // another loop and make the opening frames repeat.
     resultPreviewVideos().forEach((video) => {
         video.addEventListener('ended', () => {
-            if (video !== previewVideoResult || previewMode !== 'sample' || !currentSample) return;
+            if (video !== previewVideoResult || !previewController.isSampleMode() || !previewController.getSample()) return;
             if (shouldLoopSampleResult(video)) loopSamplePreview();
         });
     });
@@ -2345,7 +2308,7 @@ eagle.onPluginCreate(async (plugin) => {
 
     window.onbeforeunload = (event) => {
         if (readyToClose) return; // second pass, after cleanup: let it close
-        if (!compressionScheduler.active && !currentEstimateAbortController && !currentSample
+        if (!compressionScheduler.active && !currentEstimateAbortController && !previewController.getSample()
             && !activeNcnnInstallPromise
             && !processingResults.hasResults() && !processingResults.hasActiveOperations()
             && activeTempCleanupPromises.size === 0) return; // nothing to clean up
