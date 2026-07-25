@@ -63,7 +63,7 @@ const previewPresentedMediaTimes = new WeakMap();
 let cancelPendingFrameWait = null;
 let previewFramePriming = false;
 const compressionScheduler = new CompressionScheduler({
-    runJob: ({ item, settings }, signal) => compressOneItem(item, settings, signal),
+    runJob: ({ item, settings }, signal) => processOneItem(item, settings, signal),
     onJobQueued: ({ item }) => setItemStatus(item.id, '排隊中...'),
     onJobCancelled: ({ item }) => setItemStatus(item.id, '已取消，可調整參數後重新壓縮', 'error'),
     onStateChange: () => updateStartButtonState(),
@@ -111,6 +111,13 @@ function deleteTempFile(path) {
         ? trackTempCleanup(deleter(path))
         : Promise.resolve({ deleted: false, skipped: true });
 }
+
+const videoProcessing = new VideoProcessing({
+    ffmpeg: ffmpegClient,
+    video2x: video2xClient,
+    ncnn: ncnnClient,
+    tempFiles: { deleteFile: deleteTempFile },
+});
 
 async function cleanupOrphanedTempFilesAtStartup() {
     const cleaner = globalThis.TempFileUtils?.cleanupOrphanedTempFiles;
@@ -1974,12 +1981,7 @@ async function estimateActiveItemSize() {
         const sharedOptions = {
             inputPath: item.filePath,
             settings,
-            durationSec: srcMeta.durationSec,
-            sourceAudioCodec: srcMeta.audioCodec,
-            sourceAudioBitrateKbps: srcMeta.audioBitrateKbps,
-            sourceWidth: srcMeta.width,
-            sourceHeight: srcMeta.height,
-            sourceFrameRate: srcMeta.frameRate,
+            sourceMeta: srcMeta,
             sampleStart: sampleStartRequested,
             signal: currentEstimateAbortController.signal,
             onProgress: aiMode
@@ -1989,11 +1991,7 @@ async function estimateActiveItemSize() {
                 ? (progress) => setEstimateResult(item.id, `調整測試輸出大小中 ${progress.percent.toFixed(0)}%`)
                 : undefined,
         };
-        const result = video2xMode
-            ? await estimateVideo2XSample(sharedOptions)
-            : ncnnMode
-                ? await estimateNcnnSample(sharedOptions)
-                : await ffmpegClient.estimateOutputSize(sharedOptions);
+        const result = await videoProcessing.estimate(sharedOptions);
 
         // The size estimate describes the extrapolated full video. Probe the
         // actual sample separately so its caption can show its own dimensions,
@@ -2041,201 +2039,7 @@ async function estimateActiveItemSize() {
     }
 }
 
-async function estimateVideo2XSample({
-    inputPath,
-    settings,
-    durationSec,
-    sourceAudioCodec,
-    sourceAudioBitrateKbps,
-    sourceWidth,
-    sourceHeight,
-    sampleStart,
-    signal,
-    onProgress,
-    onResizeProgress,
-}) {
-    const fs = require('fs');
-    const os = require('os');
-    const path = require('path');
-    const sourceSample = await ffmpegClient.extractVideoSample({
-        inputPath, durationSec, sampleStart, signal,
-    });
-    const profile = FFMPEG_FORMAT_PROFILES[settings.format];
-    const samplePath = path.join(os.tmpdir(), `eagle-compress-video2x-sample-${Date.now()}-${Math.random().toString(36).slice(2)}.${profile.container}`);
-    // Video2X 6.4 accepts -w/-h beside -s, but RealESRGAN still emits the
-    // model's native integer scale. Only create a second FFmpeg pass when
-    // that native output would exceed the selected cap.
-    const nativeMeta = {
-        width: sourceWidth * settings.upscaleFactor,
-        height: sourceHeight * settings.upscaleFactor,
-    };
-    const needsResize = shouldApplyResolutionLimit(settings, nativeMeta);
-    const nativePath = needsResize
-        ? path.join(os.tmpdir(), `eagle-compress-video2x-native-${Date.now()}-${Math.random().toString(36).slice(2)}.${profile.container}`)
-        : samplePath;
-    let completed = false;
-    try {
-        await video2xClient.upscale({
-            inputPath: sourceSample.samplePath, outputPath: nativePath, settings, signal, onProgress,
-        });
-        if (needsResize) {
-            await ffmpegClient.compress({
-                inputPath: nativePath,
-                outputPath: samplePath,
-                settings: video2xResizeSettings(settings),
-                durationSec: sourceSample.sampleDurationSec,
-                sourceAudioCodec: null,
-                sourceAudioBitrateKbps: null,
-                signal,
-                onProgress: onResizeProgress,
-            });
-        }
-        const sampleBytes = fs.statSync(samplePath).size;
-        completed = true;
-        return {
-            estimatedBytes: estimateVideo2XOutputBytes({
-                sampleBytes,
-                sampleDurationSec: sourceSample.sampleDurationSec,
-                fullDurationSec: durationSec,
-                sourceAudioCodec,
-                sourceAudioBitrateKbps,
-            }),
-            samplePath,
-            sampleStart: sourceSample.sampleStart,
-            sampleDurationSec: sourceSample.sampleDurationSec,
-            hasAudio: false,
-        };
-    } finally {
-        await deleteTempFile(sourceSample.samplePath);
-        if (nativePath !== samplePath) await deleteTempFile(nativePath);
-        if (!completed) await deleteTempFile(samplePath);
-    }
-}
-
-async function upscaleNcnnVideo({
-    inputPath,
-    outputPath,
-    settings,
-    durationSec,
-    frameRate,
-    sourceAudioCodec,
-    sourceAudioBitrateKbps,
-    signal,
-    onProgress,
-}) {
-    const fs = require('fs');
-    const os = require('os');
-    const path = require('path');
-    const workDirectory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'eagle-compress-ncnn-'));
-    const inputDirectory = path.join(workDirectory, 'input');
-    const outputDirectory = path.join(workDirectory, 'output');
-    await Promise.all([
-        fs.promises.mkdir(inputDirectory),
-        fs.promises.mkdir(outputDirectory),
-    ]);
-    const inputPattern = path.join(inputDirectory, 'frame%08d.png');
-    const outputPattern = path.join(outputDirectory, 'frame%08d.png');
-    try {
-        await ffmpegClient.extractFrames({
-            inputPath,
-            outputPattern: inputPattern,
-            durationSec,
-            signal,
-            onProgress: (progress) => onProgress?.({ ...progress, percent: progress.percent * 0.1, phase: 'extract' }),
-        });
-        await ncnnClient.upscaleFrames({
-            inputDirectory,
-            outputDirectory,
-            settings,
-            signal,
-            onProgress: (progress) => onProgress?.({ ...progress, percent: 10 + progress.percent * 0.8, phase: 'upscale' }),
-        });
-        await ffmpegClient.encodeUpscaledFrames({
-            framesPattern: outputPattern,
-            sourceInputPath: inputPath,
-            outputPath,
-            settings: video2xResizeSettings(settings),
-            frameRate,
-            durationSec,
-            sourceAudioCodec,
-            sourceAudioBitrateKbps,
-            signal,
-            onProgress: (progress) => onProgress?.({ ...progress, percent: 90 + progress.percent * 0.1, phase: 'encode' }),
-        });
-    } finally {
-        await fs.promises.rm(workDirectory, { recursive: true, force: true }).catch(() => {});
-    }
-}
-
-async function estimateNcnnSample({
-    inputPath,
-    settings,
-    durationSec,
-    sourceAudioCodec,
-    sourceAudioBitrateKbps,
-    sourceFrameRate,
-    sampleStart,
-    signal,
-    onProgress,
-}) {
-    const fs = require('fs');
-    const os = require('os');
-    const path = require('path');
-    const sourceSample = await ffmpegClient.extractVideoSample({
-        inputPath, durationSec, sampleStart, signal,
-    });
-    const profile = FFMPEG_FORMAT_PROFILES[settings.format];
-    const samplePath = path.join(os.tmpdir(), `eagle-compress-ncnn-sample-${Date.now()}-${Math.random().toString(36).slice(2)}.${profile.container}`);
-    let completed = false;
-    try {
-        await upscaleNcnnVideo({
-            inputPath: sourceSample.samplePath,
-            outputPath: samplePath,
-            settings,
-            durationSec: sourceSample.sampleDurationSec,
-            frameRate: sourceFrameRate,
-            sourceAudioCodec: null,
-            sourceAudioBitrateKbps: null,
-            signal,
-            onProgress,
-        });
-        const sampleBytes = fs.statSync(samplePath).size;
-        completed = true;
-        return {
-            estimatedBytes: estimateVideo2XOutputBytes({
-                sampleBytes,
-                sampleDurationSec: sourceSample.sampleDurationSec,
-                fullDurationSec: durationSec,
-                sourceAudioCodec,
-                sourceAudioBitrateKbps,
-            }),
-            samplePath,
-            sampleStart: sourceSample.sampleStart,
-            sampleDurationSec: sourceSample.sampleDurationSec,
-            hasAudio: false,
-        };
-    } finally {
-        await deleteTempFile(sourceSample.samplePath);
-        if (!completed) await deleteTempFile(samplePath);
-    }
-}
-
-function video2xResizeSettings(settings) {
-    return {
-        ...settings,
-        sizeMode: 'crf',
-        audioMode: 'keep',
-        customArgs: '',
-    };
-}
-
-async function compressOneItem(item, settings, signal) {
-    const os = require('os');
-    const path = require('path');
-    let outPath = null;
-    let video2xNativePath = null;
-    let outputRetainedForPreview = false;
-
+async function processOneItem(item, settings, signal) {
     if (signal.aborted) {
         setItemStatus(item.id, '已取消，可調整參數後重新壓縮', 'error');
         return;
@@ -2246,85 +2050,29 @@ async function compressOneItem(item, settings, signal) {
     }
 
     try {
-        const video2xMode = settings.processingMode === 'video2x';
-        const ncnnMode = settings.processingMode === 'realesrgan-ncnn';
-        const aiMode = video2xMode || ncnnMode;
+        const aiMode = isAiProcessingMode(settings.processingMode);
         log(`${aiMode ? '開始 AI 放大' : '開始壓縮'}: ${item.name}`);
         setItemStatus(item.id, '分析中...');
         const srcMeta = await probeOriginal(item);
-
-        outPath = path.join(os.tmpdir(), `eagle-compress-${Date.now()}-${item.id}.${FFMPEG_FORMAT_PROFILES[settings.format].container}`);
-
         setItemStatus(item.id, aiMode ? 'AI 放大中...' : '壓縮中 0%');
-        // See estimateVideo2XSample(): RealESRGAN ignores Video2X's nominal
-        // width/height options, so an over-limit result needs a post-pass.
-        const nativeMeta = aiMode ? {
-            width: srcMeta.width * settings.upscaleFactor,
-            height: srcMeta.height * settings.upscaleFactor,
-        } : null;
-        const resizeAiOutput = aiMode && shouldApplyResolutionLimit(settings, nativeMeta);
-        const resizeVideo2XOutput = video2xMode && resizeAiOutput;
-        if (resizeVideo2XOutput) {
-            video2xNativePath = path.join(os.tmpdir(), `eagle-compress-video2x-native-${Date.now()}-${item.id}.${FFMPEG_FORMAT_PROFILES[settings.format].container}`);
-        }
-        const processOptions = {
-            inputPath: item.filePath,
-            outputPath: video2xNativePath || outPath,
+
+        const result = await videoProcessing.process({
+            item,
             settings,
-            durationSec: srcMeta.durationSec,
-            sourceAudioCodec: srcMeta.audioCodec,
-            sourceAudioBitrateKbps: srcMeta.audioBitrateKbps,
+            sourceMeta: srcMeta,
             signal,
             onProgress: (progress) => setItemStatus(item.id, aiMode
                 ? video2xProgressText('AI 放大中', progress)
                 : `壓縮中 ${progress.percent.toFixed(0)}%`),
-        };
-        if (video2xMode) {
-            await video2xClient.upscale(processOptions);
-            if (resizeVideo2XOutput) {
-                setItemStatus(item.id, '調整輸出大小中...');
-                await ffmpegClient.compress({
-                    ...processOptions,
-                    inputPath: video2xNativePath,
-                    outputPath: outPath,
-                    settings: video2xResizeSettings(settings),
-                    onProgress: (progress) => setItemStatus(item.id, `調整輸出大小中 ${progress.percent.toFixed(0)}%`),
-                });
-            }
-        } else if (ncnnMode) {
-            await upscaleNcnnVideo({
-                ...processOptions,
-                frameRate: srcMeta.frameRate,
-            });
-        } else await ffmpegClient.compress(processOptions);
-
-        const outMeta = await ffmpegClient.probe(outPath);
-        if (aiMode) {
-            const validationErrors = validateVideo2XOutput({
-                source: srcMeta,
-                output: outMeta,
-                scale: resizeAiOutput ? null : settings.upscaleFactor,
-            });
-            if (shouldApplyResolutionLimit(settings, outMeta)) {
-                validationErrors.push('輸出尺寸仍超過所選上限');
-            }
-            if (validationErrors.length) {
-                throw new Error(`AI 放大輸出驗證失敗：${validationErrors.join('；')}`);
-            }
-        }
-        if (signal.aborted) {
-            const cancelled = new Error('Compression cancelled');
-            cancelled.cancelled = true;
-            throw cancelled;
-        }
-        showPreview(item, outPath, {
-            srcMeta: { ...srcMeta, sizeBytes: item.size },
-            outMeta,
+            onResizeProgress: (progress) => setItemStatus(item.id, `調整輸出大小中 ${progress.percent.toFixed(0)}%`),
+        });
+        showPreview(item, result.path, {
+            srcMeta: result.srcMeta,
+            outMeta: result.outMeta,
             tagRules: settings.tagRules,
             resultLabel: aiMode ? 'AI 放大後' : '壓縮後',
-            processingMode: settings.processingMode,
+            processingMode: result.processingMode,
         });
-        outputRetainedForPreview = true;
         log(`${aiMode ? 'AI 放大' : '壓縮'}完成，等待確認存檔: ${item.name}`);
     } catch (err) {
         if (err.cancelled) {
@@ -2334,9 +2082,6 @@ async function compressOneItem(item, settings, signal) {
             setItemStatus(item.id, '失敗', 'error');
             log(`失敗: ${item.name} - ${err.message}`);
         }
-    } finally {
-        if (video2xNativePath) await deleteTempFile(video2xNativePath);
-        if (outPath && !outputRetainedForPreview) await deleteTempFile(outPath);
     }
 }
 

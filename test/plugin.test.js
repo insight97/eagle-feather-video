@@ -10,6 +10,7 @@ const { EagleSaveService } = require('../js/eagle-save-service');
 const { ItemStateStore } = require('../js/item-state-store');
 const { CompressionScheduler } = require('../js/compression-scheduler');
 const { PreviewController } = require('../js/preview-controller');
+const { VideoProcessing, video2xResizeSettings } = require('../js/video-processing');
 const {
     FFmpegClient,
     customLongEdgeScaleFilter,
@@ -128,6 +129,139 @@ test('compression scheduler keeps exclusive jobs serialized when global concurre
     await done;
 });
 
+test('VideoProcessing returns a completed compression run without taking result ownership', async () => {
+    const calls = [];
+    const deleted = [];
+    const processing = new VideoProcessing({
+        ffmpeg: {
+            async compress(options) { calls.push({ type: 'compress', options }); },
+            async probe() { return { width: 1280, height: 720, durationSec: 4, sizeBytes: 80 }; },
+        },
+        formatProfiles: { 'mp4-h264': { container: 'mp4' } },
+        tempFiles: { deleteFile: (filePath) => { deleted.push(filePath); } },
+        createTempPath: (prefix, extension) => `/tmp/${prefix}.${extension}`,
+    });
+
+    const result = await processing.process({
+        item: { id: 'clip-1', filePath: '/videos/input.mp4', size: 100 },
+        settings: { processingMode: 'compress', format: 'mp4-h264' },
+        sourceMeta: { width: 1280, height: 720, durationSec: 4, audioCodec: 'aac', audioBitrateKbps: 128 },
+        signal: new AbortController().signal,
+    });
+
+    assert.equal(result.path, '/tmp/eagle-compress-clip-1.mp4');
+    assert.equal(result.outMeta.width, 1280);
+    assert.equal(calls[0].options.inputPath, '/videos/input.mp4');
+    assert.deepEqual(deleted, []);
+});
+
+test('VideoProcessing keeps sample estimation behind the same processing seam', async () => {
+    let captured;
+    const processing = new VideoProcessing({
+        ffmpeg: {
+            async estimateOutputSize(options) {
+                captured = options;
+                return { estimatedBytes: 250, samplePath: '/tmp/sample.mp4', sampleStart: 6, sampleDurationSec: 3 };
+            },
+        },
+    });
+    const sourceMeta = { durationSec: 20, audioCodec: 'aac', audioBitrateKbps: 128 };
+
+    const result = await processing.estimate({
+        inputPath: '/videos/input.mp4',
+        settings: { processingMode: 'compress', format: 'mp4-h264' },
+        sourceMeta,
+        sampleStart: 6,
+        signal: new AbortController().signal,
+    });
+
+    assert.equal(result.estimatedBytes, 250);
+    assert.equal(captured.durationSec, 20);
+    assert.equal(captured.sourceAudioCodec, 'aac');
+    assert.equal(captured.sampleStart, 6);
+});
+
+test('VideoProcessing keeps AI resize and output validation behind its seam', async () => {
+    const calls = [];
+    const deleted = [];
+    const processing = new VideoProcessing({
+        ffmpeg: {
+            async compress(options) { calls.push({ type: 'compress', options }); },
+            async probe() { return { width: 1920, height: 1080, durationSec: 4, sizeBytes: 200 }; },
+        },
+        video2x: { async upscale(options) { calls.push({ type: 'video2x', options }); } },
+        formatProfiles: { 'mp4-h264': { container: 'mp4' } },
+        shouldApplyResolutionLimit: (_settings, meta) => meta.width > 2000,
+        validateVideo2XOutput: ({ scale }) => { calls.push({ type: 'validate', scale }); return []; },
+        tempFiles: { deleteFile: (filePath) => { deleted.push(filePath); } },
+        createTempPath: (prefix, extension) => `/tmp/${prefix}.${extension}`,
+    });
+
+    const result = await processing.process({
+        item: { id: 'clip-2', filePath: '/videos/input.mp4', size: 100 },
+        settings: {
+            processingMode: 'video2x', format: 'mp4-h264', upscaleFactor: 2,
+            sizeMode: 'target-size', audioMode: 'remove', customArgs: '-tune grain',
+        },
+        sourceMeta: { width: 1280, height: 720, durationSec: 4, audioCodec: 'aac', audioBitrateKbps: 128 },
+        signal: new AbortController().signal,
+    });
+
+    assert.equal(result.path, '/tmp/eagle-compress-clip-2.mp4');
+    assert.equal(calls[0].type, 'video2x');
+    assert.equal(calls[0].options.outputPath, '/tmp/eagle-compress-video2x-native-clip-2.mp4');
+    assert.equal(calls[1].type, 'compress');
+    assert.equal(calls[1].options.settings.sizeMode, 'crf');
+    assert.equal(calls[1].options.settings.audioMode, 'keep');
+    assert.equal(calls[2].type, 'validate');
+    assert.equal(calls[2].scale, null);
+    assert.deepEqual(deleted, ['/tmp/eagle-compress-video2x-native-clip-2.mp4']);
+});
+
+test('VideoProcessing cleans an unfinished output when an adapter fails', async () => {
+    const deleted = [];
+    const processing = new VideoProcessing({
+        ffmpeg: { async compress() { throw new Error('encoder failed'); } },
+        formatProfiles: { 'mp4-h264': { container: 'mp4' } },
+        tempFiles: { deleteFile: (filePath) => { deleted.push(filePath); } },
+        createTempPath: (prefix, extension) => `/tmp/${prefix}.${extension}`,
+    });
+
+    await assert.rejects(processing.process({
+        item: { id: 'clip-3', filePath: '/videos/input.mp4', size: 100 },
+        settings: { processingMode: 'compress', format: 'mp4-h264' },
+        sourceMeta: { width: 1280, height: 720, durationSec: 4 },
+        signal: new AbortController().signal,
+    }), /encoder failed/);
+    assert.deepEqual(deleted, ['/tmp/eagle-compress-clip-3.mp4']);
+});
+
+test('VideoProcessing runs the NCNN frame pipeline inside its implementation', async () => {
+    const calls = [];
+    const processing = new VideoProcessing({
+        ffmpeg: {
+            async extractFrames(options) { calls.push({ type: 'extract', options }); },
+            async encodeUpscaledFrames(options) { calls.push({ type: 'encode', options }); },
+            async probe() { return { width: 2560, height: 1440, durationSec: 4, sizeBytes: 200, audioCodec: 'aac' }; },
+        },
+        ncnn: { async upscaleFrames(options) { calls.push({ type: 'ncnn', options }); } },
+        formatProfiles: { 'mp4-h264': { container: 'mp4' } },
+        tempFiles: { deleteFile() {} },
+        createTempPath: (prefix, extension) => `/tmp/${prefix}.${extension}`,
+    });
+
+    await processing.process({
+        item: { id: 'clip-4', filePath: '/videos/input.mp4', size: 100 },
+        settings: { processingMode: 'realesrgan-ncnn', format: 'mp4-h264', upscaleFactor: 2 },
+        sourceMeta: { width: 1280, height: 720, durationSec: 4, frameRate: 30, audioCodec: 'aac' },
+        signal: new AbortController().signal,
+    });
+
+    assert.deepEqual(calls.map(({ type }) => type), ['extract', 'ncnn', 'encode']);
+    assert.equal(calls[2].options.settings.sizeMode, 'crf');
+    assert.equal(calls[2].options.settings.audioMode, 'keep');
+});
+
 test('preview controller starts one sync loop and cancels its pending frame', () => {
     const controller = new PreviewController();
     const callbacks = new Map();
@@ -171,6 +305,7 @@ function loadPluginLogic({ tempFileUtils } = {}) {
         EagleSaveService: class {},
         CompressionScheduler,
         PreviewController,
+        VideoProcessing,
         FFmpegClient: class {},
         Video2XClient: class {},
         FEATURES: { video2xUpscale: false },
@@ -241,7 +376,6 @@ function loadPluginLogic({ tempFileUtils } = {}) {
         loadTagFieldsForMode,
         getTagFieldsByMode: () => tagFieldsByMode,
         updatePreviewAudioSource,
-        video2xResizeSettings,
         waitAtMost,
         waitForActiveTempCleanup,
         waitForPreviewVideoReady,
@@ -809,7 +943,6 @@ test('custom resolution caps the longest edge and preserves aspect ratio', () =>
 });
 
 test('Video2X resize pass keeps its resolution cap and avoids hidden compression settings', () => {
-    const { video2xResizeSettings } = loadPluginLogic();
     const settings = video2xResizeSettings({
         resolution: 'custom',
         customLongEdge: 2560,
