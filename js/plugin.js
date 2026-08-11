@@ -826,7 +826,9 @@ function waitForPresentedVideoFrame(video) {
 }
 
 function trackPresentedVideoFrames(video) {
-    previewController.trackPresentedFrames(video);
+    previewController.trackPresentedFrames(video, () => {
+        if (video === previewVideoOriginal || video === previewVideoResult) alignPausedPreviewFrames();
+    });
 }
 
 function presentedVideoTime(video) {
@@ -869,6 +871,13 @@ function activateOriginalPreviewVideo(video) {
 
 function setVideoTime(video, seconds, tolerance = 0.001) {
     if (Math.abs(video.currentTime - seconds) > tolerance) video.currentTime = seconds;
+}
+
+function alignPausedPreviewFrames() {
+    const resultTime = previewController.pausedAlignmentTarget(previewVideoOriginal, previewVideoResult);
+    if (resultTime === null) return false;
+    setVideoTime(previewVideoResult, resultTime, 0.0005);
+    return true;
 }
 
 function restorePreviewTime(video, seconds) {
@@ -1872,14 +1881,15 @@ async function estimateActiveItemSize() {
     // Sample from wherever the user currently has the original scrubbed to
     // in the preview -- lets them pick the region to test, not just a fixed
     // percentage into the file.
-    const sampleStartRequested = previewVideoOriginal.currentTime || 0;
+    const sampleStartSelection = previewController.sampleStartSelection(previewVideoOriginal);
     try {
         const srcMeta = await probeOriginal(item);
         const sharedOptions = {
             inputPath: item.filePath,
             settings,
             sourceMeta: srcMeta,
-            sampleStart: sampleStartRequested,
+            sampleStart: sampleStartSelection.time,
+            sampleStartIsFrameTime: sampleStartSelection.isFrameTime,
             signal: currentEstimateAbortController.signal,
             onProgress: aiMode
                 ? (progress) => setEstimateResult(item.id, video2xProgressText('AI 測試放大中', progress))

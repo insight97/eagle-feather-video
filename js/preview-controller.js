@@ -223,11 +223,12 @@ class PreviewController {
         for (const cancel of Array.from(pendingCancels)) cancel();
     }
 
-    trackPresentedFrames(video) {
+    trackPresentedFrames(video, onPresented) {
         if (typeof video.requestVideoFrameCallback !== 'function') return;
         const track = (_now, metadata) => {
             this.presentedMediaTimes.set(video, metadata.mediaTime);
             video.requestVideoFrameCallback(track);
+            onPresented?.(metadata.mediaTime);
         };
         video.requestVideoFrameCallback(track);
     }
@@ -235,6 +236,34 @@ class PreviewController {
     presentedVideoTime(video) {
         if (video.paused || video.seeking) return video.currentTime;
         return this.presentedMediaTimes.get(video) ?? video.currentTime;
+    }
+
+    sampleStartSelection(video) {
+        const currentTime = Number(video?.currentTime) || 0;
+        if (!video || video.seeking) return { time: currentTime, isFrameTime: false };
+        const presentedTime = this.presentedMediaTimes.get(video);
+        return Number.isFinite(presentedTime) && presentedTime >= 0
+            ? { time: presentedTime, isFrameTime: true }
+            : { time: currentTime, isFrameTime: false };
+    }
+
+    pausedAlignmentTarget(original, result) {
+        if (!this._resultAvailable
+            || !original?.paused
+            || !result?.paused
+            || original.seeking
+            || result.seeking) return null;
+        const originalFrameTime = this.presentedMediaTimes.get(original);
+        const resultFrameTime = this.presentedMediaTimes.get(result);
+        if (!Number.isFinite(originalFrameTime) || !Number.isFinite(resultFrameTime)) return null;
+        const target = this.isSampleMode() && this._sample
+            ? originalFrameTime - this._sample.start
+            : originalFrameTime;
+        const clampedTarget = Math.max(0, Math.min(
+            target,
+            Number.isFinite(result.duration) && result.duration > 0 ? result.duration : target,
+        ));
+        return Math.abs(clampedTarget - resultFrameTime) > 0.001 ? clampedTarget : null;
     }
 
     waitForPresentedFrame(video) {

@@ -17,6 +17,7 @@ const {
     customLongEdgeScaleFilter,
     durationFromPacketCountData,
     parseMediaDuration,
+    resolveSampleStart,
     shouldApplyResolutionLimit,
 } = require('../js/ffmpeg-client');
 const {
@@ -166,13 +167,14 @@ test('VideoProcessing keeps sample estimation behind the same processing seam', 
             },
         },
     });
-    const sourceMeta = { durationSec: 20, audioCodec: 'aac', audioBitrateKbps: 128 };
+    const sourceMeta = { durationSec: 20, frameRate: 30, audioCodec: 'aac', audioBitrateKbps: 128 };
 
     const result = await processing.estimate({
         inputPath: '/videos/input.mp4',
         settings: { processingMode: 'compress', format: 'mp4-h264' },
         sourceMeta,
         sampleStart: 6,
+        sampleStartIsFrameTime: true,
         signal: new AbortController().signal,
     });
 
@@ -180,6 +182,8 @@ test('VideoProcessing keeps sample estimation behind the same processing seam', 
     assert.equal(captured.durationSec, 20);
     assert.equal(captured.sourceAudioCodec, 'aac');
     assert.equal(captured.sampleStart, 6);
+    assert.equal(captured.sampleStartIsFrameTime, true);
+    assert.equal(captured.frameRate, 30);
 });
 
 test('VideoProcessing keeps AI resize and output validation behind its seam', async () => {
@@ -425,6 +429,53 @@ test('preview controller starts one sync loop and cancels its pending frame', ()
     assert.equal(controller.isSyncLoopRunning(), false);
 });
 
+test('paused sample selection uses the frame Chromium actually presented', () => {
+    const controller = new PreviewController();
+    const video = { paused: true, seeking: false, currentTime: 4.017 };
+    controller.presentedMediaTimes.set(video, 4);
+
+    assert.deepEqual(controller.sampleStartSelection(video), { time: 4, isFrameTime: true });
+    video.seeking = true;
+    assert.deepEqual(controller.sampleStartSelection(video), { time: 4.017, isFrameTime: false });
+
+    const source = fs.readFileSync(path.join(__dirname, '..', 'js', 'plugin.js'), 'utf8');
+    assert.match(source, /sampleStart:\s*sampleStartSelection\.time/);
+    assert.match(source, /sampleStartIsFrameTime:\s*sampleStartSelection\.isFrameTime/);
+});
+
+test('paused comparison realigns a subframe mismatch from presented media times', () => {
+    const controller = new PreviewController();
+    const original = { paused: true, seeking: false, currentTime: 3.038 };
+    const result = { paused: true, seeking: false, currentTime: 0.038 };
+    controller.setPairs([{ original, result }]);
+    controller.setSample({ start: 3, duration: 3 });
+    controller.enterSampleMode();
+    controller.presentedMediaTimes.set(original, 3);
+    controller.presentedMediaTimes.set(result, 1 / 30);
+
+    assert.equal(controller.pausedAlignmentTarget(original, result), 0);
+    result.paused = false;
+    assert.equal(controller.pausedAlignmentTarget(original, result), null);
+});
+
+test('presented-frame tracking notifies paused alignment after storing mediaTime', () => {
+    const controller = new PreviewController();
+    let frameCallback;
+    let notifiedTime = null;
+    const video = {
+        requestVideoFrameCallback(callback) {
+            frameCallback = callback;
+            return 1;
+        },
+    };
+
+    controller.trackPresentedFrames(video, (mediaTime) => { notifiedTime = mediaTime; });
+    frameCallback(0, { mediaTime: 2.5 });
+
+    assert.equal(controller.presentedMediaTimes.get(video), 2.5);
+    assert.equal(notifiedTime, 2.5);
+});
+
 test('preview animation frame host methods retain their window receiver', () => {
     const source = fs.readFileSync(path.join(__dirname, '..', 'js', 'plugin.js'), 'utf8');
     assert.match(source, /requestFrame\(callback\)\s*\{\s*return window\.requestAnimationFrame\(callback\)/);
@@ -471,6 +522,7 @@ function loadPluginLogic({ tempFileUtils } = {}) {
     const testExports = `;globalThis.__testExports = {
         cancelPendingVideoReadyWaits,
         chooseSupportedUpscaleFactor,
+        alignPausedPreviewFrames,
         activatePreviewPair,
         activePreviewPair,
         currentPreviewWindow,
@@ -514,6 +566,7 @@ function loadPluginLogic({ tempFileUtils } = {}) {
             previewController.setDuration(state.durationSec || 0);
             previewController.setZoom(state.zoom || { scale: 1, tx: 0, ty: 0 });
         },
+        setPresentedMediaTime: (video, mediaTime) => previewController.presentedMediaTimes.set(video, mediaTime),
         saveTagFieldsForMode,
         loadTagFieldsForMode,
         getTagFieldsByMode: () => tagFieldsByMode,
@@ -1105,7 +1158,7 @@ test('Video2X source samples are three-second lossless video-only clips', async 
     client.getPaths = async () => ({ ffmpeg: 'ffmpeg' });
     client._spawnFfmpeg = async (binary, args, options) => { captured = { binary, args, options }; };
     const result = await client.extractVideoSample({
-        inputPath: 'input.mp4', durationSec: 20, sampleStart: 8,
+        inputPath: 'input.mp4', durationSec: 20, sampleStart: 8.017, frameRate: 30,
     });
     assert.equal(captured.binary, 'ffmpeg');
     assert.equal(captured.args[captured.args.indexOf('-t') + 1], '3');
@@ -1115,6 +1168,89 @@ test('Video2X source samples are three-second lossless video-only clips', async 
     assert.equal(result.sampleStart, 8);
     assert.equal(result.sampleDurationSec, 3);
     assert.match(result.samplePath, /eagle-compress-video2x-source-.+\.mp4$/);
+});
+
+test('Video2X source samples preserve an exact Chromium frame timestamp', async () => {
+    const client = new FFmpegClient();
+    client.getPaths = async () => ({ ffmpeg: 'ffmpeg' });
+    client._spawnFfmpeg = async () => {};
+
+    const result = await client.extractVideoSample({
+        inputPath: 'input.mp4',
+        durationSec: 20,
+        sampleStart: 3.005,
+        frameRate: 8000 / 267,
+        sampleStartIsFrameTime: true,
+    });
+
+    assert.equal(result.sampleStart, 3.005);
+});
+
+test('sample starts use the source frame at or before a non-frame-aligned request', () => {
+    assert.equal(resolveSampleStart({
+        sampleStart: 4.017,
+        durationSec: 10,
+        sampleDurationSec: 3,
+        frameRate: 30,
+    }), 4);
+    assert.ok(Math.abs(resolveSampleStart({
+        sampleStart: 4.034,
+        durationSec: 10,
+        sampleDurationSec: 3,
+        frameRate: 30,
+    }) - 121 / 30) < 1e-9);
+    assert.equal(resolveSampleStart({
+        sampleStart: 4.017,
+        durationSec: 10,
+        sampleDurationSec: 3,
+        frameRate: null,
+    }), 4.017);
+    assert.equal(resolveSampleStart({
+        sampleStart: null,
+        durationSec: 10,
+        sampleDurationSec: 3,
+        frameRate: 30,
+    }), 3);
+    assert.equal(resolveSampleStart({
+        sampleStart: 3.005,
+        durationSec: 10,
+        sampleDurationSec: 3,
+        frameRate: 8000 / 267,
+        sampleStartIsFrameTime: true,
+    }), 3.005, 'an exact Chromium mediaTime must not be re-quantized using average FPS');
+});
+
+test('compression samples encode and report the aligned frame start', async () => {
+    const client = new FFmpegClient();
+    let capturedArgs;
+    let result;
+    client.getPaths = async () => ({ ffmpeg: 'ffmpeg' });
+    client._spawnFfmpeg = async (_binary, args) => {
+        capturedArgs = args;
+        fs.writeFileSync(args.at(-1), 'sample');
+    };
+
+    try {
+        result = await client.estimateOutputSize({
+            inputPath: 'input.mp4',
+            settings: {
+                format: 'mp4-h264',
+                hwAccel: 'none',
+                preset: 'medium',
+                sizeMode: 'crf',
+                crf: 23,
+                resolution: 'original',
+                audioMode: 'remove',
+            },
+            durationSec: 10,
+            frameRate: 30,
+            sampleStart: 4.017,
+        });
+        assert.equal(result.sampleStart, 4);
+        assert.deepEqual(capturedArgs.filter((arg, index) => capturedArgs[index - 1] === '-ss'), ['2', '2']);
+    } finally {
+        if (result?.samplePath) fs.unlinkSync(result.samplePath);
+    }
 });
 
 test('withTimeout returns completed work and bounds stalled work', async () => {
@@ -1609,6 +1745,29 @@ test('sample seeking maps the original absolute time to result-relative time', (
     seekPreviewTo(34.5);
     assert.equal(primary.currentTime, 34.5);
     assert.equal(result.currentTime, 4.5);
+});
+
+test('paused sample comparison corrects the visible result frame below the playback drift threshold', () => {
+    const {
+        alignPausedPreviewFrames,
+        setPresentedMediaTime,
+        setPreviewTestState,
+    } = loadPluginLogic();
+    const primary = fakeVideo({ paused: true, seeking: false, currentTime: 3.038 });
+    const result = fakeVideo({ paused: true, seeking: false, currentTime: 0.038, duration: 3 });
+    setPreviewTestState({
+        mode: 'sample',
+        sample: { start: 3, duration: 3 },
+        resultAvailable: true,
+        primary,
+        buffer: fakeVideo(),
+        result,
+    });
+    setPresentedMediaTime(primary, 3);
+    setPresentedMediaTime(result, 1 / 30);
+
+    assert.equal(alignPausedPreviewFrames(), true);
+    assert.equal(result.currentTime, 0);
 });
 
 test('preview audio uses one source and falls back to the original', () => {

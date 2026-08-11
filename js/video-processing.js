@@ -41,27 +41,31 @@ class VideoProcessing {
         settings,
         sourceMeta,
         sampleStart,
+        sampleStartIsFrameTime = false,
         signal,
         onProgress,
         onResizeProgress,
     }) {
         if (settings.processingMode === 'video2x') {
             return this._estimateVideo2X({
-                inputPath, settings, sourceMeta, sampleStart, signal, onProgress, onResizeProgress,
+                inputPath, settings, sourceMeta, sampleStart, sampleStartIsFrameTime,
+                signal, onProgress, onResizeProgress,
             });
         }
         if (settings.processingMode === 'realesrgan-ncnn') {
             return this._estimateNcnn({
-                inputPath, settings, sourceMeta, sampleStart, signal, onProgress,
+                inputPath, settings, sourceMeta, sampleStart, sampleStartIsFrameTime, signal, onProgress,
             });
         }
         return this.ffmpeg.estimateOutputSize({
             inputPath,
             settings,
             durationSec: sourceMeta.durationSec,
+            frameRate: sourceMeta.frameRate,
             sourceAudioCodec: sourceMeta.audioCodec,
             sourceAudioBitrateKbps: sourceMeta.audioBitrateKbps,
             sampleStart,
+            sampleStartIsFrameTime,
             signal,
         });
     }
@@ -149,6 +153,7 @@ class VideoProcessing {
         settings,
         sourceMeta,
         sampleStart,
+        sampleStartIsFrameTime,
         signal,
         onProgress,
         onResizeProgress,
@@ -158,7 +163,9 @@ class VideoProcessing {
         const sourceSample = await this.ffmpeg.extractVideoSample({
             inputPath,
             durationSec: sourceMeta.durationSec,
+            frameRate: sourceMeta.frameRate,
             sampleStart,
+            sampleStartIsFrameTime,
             signal,
         });
         const samplePath = this.createTempPath('eagle-compress-video2x-sample', profile.container);
@@ -266,13 +273,17 @@ class VideoProcessing {
         }
     }
 
-    async _estimateNcnn({ inputPath, settings, sourceMeta, sampleStart, signal, onProgress }) {
+    async _estimateNcnn({
+        inputPath, settings, sourceMeta, sampleStart, sampleStartIsFrameTime, signal, onProgress,
+    }) {
         if (!this.ncnn) throw new Error('NCNN adapter is unavailable');
         const profile = this._profileFor(settings);
         const sourceSample = await this.ffmpeg.extractVideoSample({
             inputPath,
             durationSec: sourceMeta.durationSec,
+            frameRate: sourceMeta.frameRate,
             sampleStart,
+            sampleStartIsFrameTime,
             signal,
         });
         const samplePath = this.createTempPath('eagle-compress-ncnn-sample', profile.container);

@@ -36,6 +36,33 @@ const RESOLUTION_HEIGHT = {
 };
 const SAMPLE_DURATION_SEC = 3;
 
+function resolveSampleStart({
+    sampleStart,
+    durationSec,
+    sampleDurationSec,
+    frameRate,
+    sampleStartIsFrameTime = false,
+}) {
+    const maximumStart = Math.max(0, durationSec - sampleDurationSec);
+    const requestedStart = sampleStart != null && Number.isFinite(Number(sampleStart))
+        ? Number(sampleStart)
+        : durationSec * 0.3;
+    const clampedStart = Math.max(0, Math.min(requestedStart, maximumStart));
+    // requestVideoFrameCallback.mediaTime is already the exact presentation
+    // timestamp of Chromium's painted frame. Re-snapping it with ffprobe's
+    // average frame rate can move VFR video back into the previous frame.
+    if (sampleStartIsFrameTime) return clampedStart;
+    const rate = Number(frameRate);
+    if (!(rate > 0) || !Number.isFinite(rate)) return clampedStart;
+
+    // Chrome displays the frame whose presentation interval contains the
+    // paused currentTime. FFmpeg's output-side -ss instead begins with the
+    // first frame at or after that time. Snap backward to the source frame
+    // boundary so both sides select the same frame at sample time zero.
+    const frameIndex = Math.floor(clampedStart * rate + 1e-7);
+    return Math.max(0, Math.min(frameIndex / rate, maximumStart));
+}
+
 function customLongEdgeScaleFilter(longEdge) {
     // Cap whichever input dimension is longer and derive the other from the
     // original aspect ratio. Both dimensions are rounded down to even values
@@ -426,16 +453,22 @@ class FFmpegClient {
     // for external processors such as Video2X. Audio is intentionally omitted:
     // sample comparison keeps playing the original video's audio, avoiding an
     // unnecessary encode and any sample-boundary timestamp mismatch.
-    async extractVideoSample({ inputPath, durationSec, sampleStart, signal }) {
+    async extractVideoSample({
+        inputPath,
+        durationSec,
+        sampleStart,
+        frameRate,
+        sampleStartIsFrameTime = false,
+        signal,
+    }) {
         if (!durationSec || durationSec <= 0) throw new Error('無法取得影片時長，無法建立測試片段');
         const { ffmpeg } = await this.getPaths();
         const path = require('path');
         const os = require('os');
         const sampleDurationSec = Math.min(SAMPLE_DURATION_SEC, durationSec);
-        const resolvedStart = Math.max(0, Math.min(
-            sampleStart != null ? sampleStart : durationSec * 0.3,
-            durationSec - sampleDurationSec,
-        ));
+        const resolvedStart = resolveSampleStart({
+            sampleStart, durationSec, sampleDurationSec, frameRate, sampleStartIsFrameTime,
+        });
         const accurateSeekSec = Math.min(2, resolvedStart);
         const fastSeekSec = resolvedStart - accurateSeekSec;
         const samplePath = path.join(os.tmpdir(), `eagle-compress-video2x-source-${Date.now()}-${Math.random().toString(36).slice(2)}.mp4`);
@@ -532,17 +565,26 @@ class FFmpegClient {
     // user actually compare the sample against the original, and owns
     // cleaning it up once that comparison is done (same temp-file lifecycle
     // as a real pending compression result).
-    async estimateOutputSize({ inputPath, settings, durationSec, sourceAudioCodec, sourceAudioBitrateKbps, sampleStart, signal }) {
+    async estimateOutputSize({
+        inputPath,
+        settings,
+        durationSec,
+        frameRate,
+        sourceAudioCodec,
+        sourceAudioBitrateKbps,
+        sampleStart,
+        sampleStartIsFrameTime = false,
+        signal,
+    }) {
         if (!durationSec || durationSec <= 0) throw new Error('無法取得影片時長，無法進行測試壓縮');
         const { ffmpeg } = await this.getPaths();
         const profile = FORMAT_PROFILES[settings.format];
         if (!profile) throw new Error(`Unknown format: ${settings.format}`);
 
         const sampleDurationSec = Math.min(SAMPLE_DURATION_SEC, durationSec);
-        const resolvedStart = Math.max(0, Math.min(
-            sampleStart != null ? sampleStart : durationSec * 0.3,
-            durationSec - sampleDurationSec,
-        ));
+        const resolvedStart = resolveSampleStart({
+            sampleStart, durationSec, sampleDurationSec, frameRate, sampleStartIsFrameTime,
+        });
 
         const path = require('path');
         const os = require('os');
@@ -705,6 +747,7 @@ if (typeof module !== 'undefined') module.exports = {
     customLongEdgeScaleFilter,
     durationFromPacketCountData,
     parseMediaDuration,
+    resolveSampleStart,
     shouldApplyResolutionLimit,
 };
 if (typeof globalThis !== 'undefined') {
