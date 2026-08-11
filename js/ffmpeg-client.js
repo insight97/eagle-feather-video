@@ -479,8 +479,58 @@ class FFmpegClient {
             ...(accurateSeekSec > 0 ? ['-ss', String(accurateSeekSec)] : []),
             '-t', String(sampleDurationSec),
             '-map', '0:v:0', '-an',
-            '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '0',
+            '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '0', '-g', '24',
             '-pix_fmt', 'yuv420p', '-movflags', '+faststart',
+            '-progress', 'pipe:1', '-nostats',
+            samplePath,
+        ];
+        try {
+            await this._spawnFfmpeg(ffmpeg, args, { durationSec: sampleDurationSec, signal });
+            return { samplePath, sampleStart: resolvedStart, sampleDurationSec };
+        } catch (err) {
+            await deleteFfmpegTempFile(samplePath);
+            throw err;
+        }
+    }
+
+    // Builds the source-side clip used by the comparison UI. Unlike the
+    // video-only sample handed to AI processors, this keeps source audio so
+    // AI previews still have a usable audio track. A short GOP makes random
+    // paused seeks cheap on both sides of the comparison.
+    async createSourcePreview({
+        inputPath,
+        durationSec,
+        sampleStart,
+        frameRate,
+        sourceAudioCodec,
+        sampleStartIsFrameTime = false,
+        signal,
+    }) {
+        if (!durationSec || durationSec <= 0) throw new Error('無法取得影片時長，無法建立原片預覽');
+        const { ffmpeg } = await this.getPaths();
+        const path = require('path');
+        const os = require('os');
+        const sampleDurationSec = Math.min(SAMPLE_DURATION_SEC, durationSec);
+        const resolvedStart = resolveSampleStart({
+            sampleStart, durationSec, sampleDurationSec, frameRate, sampleStartIsFrameTime,
+        });
+        const accurateSeekSec = Math.min(2, resolvedStart);
+        const fastSeekSec = resolvedStart - accurateSeekSec;
+        const samplePath = path.join(os.tmpdir(), `eagle-compress-source-preview-${Date.now()}-${Math.random().toString(36).slice(2)}.mp4`);
+        const audioArgs = sourceAudioCodec
+            ? ['-map', '0:a:0?', '-c:a', 'aac', '-b:a', '160k']
+            : ['-an'];
+        const args = [
+            '-y',
+            ...(fastSeekSec > 0 ? ['-ss', String(fastSeekSec)] : []),
+            '-i', inputPath,
+            ...(accurateSeekSec > 0 ? ['-ss', String(accurateSeekSec)] : []),
+            '-t', String(sampleDurationSec),
+            '-map', '0:v:0',
+            '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '0', '-g', '24',
+            '-pix_fmt', 'yuv420p',
+            ...audioArgs,
+            '-movflags', '+faststart',
             '-progress', 'pipe:1', '-nostats',
             samplePath,
         ];

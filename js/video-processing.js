@@ -57,17 +57,26 @@ class VideoProcessing {
                 inputPath, settings, sourceMeta, sampleStart, sampleStartIsFrameTime, signal, onProgress,
             });
         }
-        return this.ffmpeg.estimateOutputSize({
-            inputPath,
-            settings,
-            durationSec: sourceMeta.durationSec,
-            frameRate: sourceMeta.frameRate,
-            sourceAudioCodec: sourceMeta.audioCodec,
-            sourceAudioBitrateKbps: sourceMeta.audioBitrateKbps,
-            sampleStart,
-            sampleStartIsFrameTime,
-            signal,
+        const sourcePreview = await this._createSourcePreview({
+            inputPath, sourceMeta, sampleStart, sampleStartIsFrameTime, signal,
         });
+        try {
+            const result = await this.ffmpeg.estimateOutputSize({
+                inputPath,
+                settings,
+                durationSec: sourceMeta.durationSec,
+                frameRate: sourceMeta.frameRate,
+                sourceAudioCodec: sourceMeta.audioCodec,
+                sourceAudioBitrateKbps: sourceMeta.audioBitrateKbps,
+                sampleStart: sourcePreview.sampleStart,
+                sampleStartIsFrameTime: true,
+                signal,
+            });
+            return { ...result, sourcePreviewPath: sourcePreview.samplePath };
+        } catch (error) {
+            await this._delete(sourcePreview.samplePath);
+            throw error;
+        }
     }
 
     async process({ item, settings, sourceMeta, signal, onProgress, onResizeProgress }) {
@@ -168,6 +177,7 @@ class VideoProcessing {
             sampleStartIsFrameTime,
             signal,
         });
+        let sourcePreview = null;
         const samplePath = this.createTempPath('eagle-compress-video2x-sample', profile.container);
         const nativeMeta = {
             width: sourceMeta.width * settings.upscaleFactor,
@@ -179,6 +189,13 @@ class VideoProcessing {
             : samplePath;
         let completed = false;
         try {
+            sourcePreview = await this._createSourcePreview({
+                inputPath,
+                sourceMeta,
+                sampleStart: sourceSample.sampleStart,
+                sampleStartIsFrameTime: true,
+                signal,
+            });
             await this.video2x.upscale({
                 inputPath: sourceSample.samplePath,
                 outputPath: nativePath,
@@ -209,6 +226,7 @@ class VideoProcessing {
                     sourceAudioBitrateKbps: sourceMeta.audioBitrateKbps,
                 }),
                 samplePath,
+                sourcePreviewPath: sourcePreview.samplePath,
                 sampleStart: sourceSample.sampleStart,
                 sampleDurationSec: sourceSample.sampleDurationSec,
                 hasAudio: false,
@@ -216,7 +234,10 @@ class VideoProcessing {
         } finally {
             await this._delete(sourceSample.samplePath);
             if (nativePath !== samplePath) await this._delete(nativePath);
-            if (!completed) await this._delete(samplePath);
+            if (!completed) {
+                await this._delete(samplePath);
+                await this._delete(sourcePreview?.samplePath);
+            }
         }
     }
 
@@ -286,9 +307,17 @@ class VideoProcessing {
             sampleStartIsFrameTime,
             signal,
         });
+        let sourcePreview = null;
         const samplePath = this.createTempPath('eagle-compress-ncnn-sample', profile.container);
         let completed = false;
         try {
+            sourcePreview = await this._createSourcePreview({
+                inputPath,
+                sourceMeta,
+                sampleStart: sourceSample.sampleStart,
+                sampleStartIsFrameTime: true,
+                signal,
+            });
             await this._upscaleNcnn({
                 inputPath: sourceSample.samplePath,
                 outputPath: samplePath,
@@ -311,14 +340,30 @@ class VideoProcessing {
                     sourceAudioBitrateKbps: sourceMeta.audioBitrateKbps,
                 }),
                 samplePath,
+                sourcePreviewPath: sourcePreview.samplePath,
                 sampleStart: sourceSample.sampleStart,
                 sampleDurationSec: sourceSample.sampleDurationSec,
                 hasAudio: false,
             };
         } finally {
             await this._delete(sourceSample.samplePath);
-            if (!completed) await this._delete(samplePath);
+            if (!completed) {
+                await this._delete(samplePath);
+                await this._delete(sourcePreview?.samplePath);
+            }
         }
+    }
+
+    _createSourcePreview({ inputPath, sourceMeta, sampleStart, sampleStartIsFrameTime, signal }) {
+        return this.ffmpeg.createSourcePreview({
+            inputPath,
+            durationSec: sourceMeta.durationSec,
+            frameRate: sourceMeta.frameRate,
+            sourceAudioCodec: sourceMeta.audioCodec,
+            sampleStart,
+            sampleStartIsFrameTime,
+            signal,
+        });
     }
 
     _validateAiOutput({ source, output, settings, scale }) {

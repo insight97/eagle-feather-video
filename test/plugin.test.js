@@ -159,8 +159,13 @@ test('VideoProcessing returns a completed compression run without taking result 
 
 test('VideoProcessing keeps sample estimation behind the same processing seam', async () => {
     let captured;
+    let previewCaptured;
     const processing = new VideoProcessing({
         ffmpeg: {
+            async createSourcePreview(options) {
+                previewCaptured = options;
+                return { samplePath: '/tmp/source-preview.mp4', sampleStart: 6, sampleDurationSec: 3 };
+            },
             async estimateOutputSize(options) {
                 captured = options;
                 return { estimatedBytes: 250, samplePath: '/tmp/sample.mp4', sampleStart: 6, sampleDurationSec: 3 };
@@ -179,6 +184,8 @@ test('VideoProcessing keeps sample estimation behind the same processing seam', 
     });
 
     assert.equal(result.estimatedBytes, 250);
+    assert.equal(result.sourcePreviewPath, '/tmp/source-preview.mp4');
+    assert.equal(previewCaptured.sourceAudioCodec, 'aac');
     assert.equal(captured.durationSec, 20);
     assert.equal(captured.sourceAudioCodec, 'aac');
     assert.equal(captured.sampleStart, 6);
@@ -458,6 +465,73 @@ test('paused comparison realigns a subframe mismatch from presented media times'
     assert.equal(controller.pausedAlignmentTarget(original, result), null);
 });
 
+test('source preview maps the absolute sample timeline onto relative media time', () => {
+    const controller = new PreviewController();
+    const original = { paused: true, currentTime: 0, playbackRate: 1 };
+    const result = { paused: true, currentTime: 0, playbackRate: 1 };
+    controller.setPairs([{ original, result }]);
+    controller.setSample({
+        start: 30,
+        duration: 3,
+        sourcePreviewPath: '/tmp/source-preview.mp4',
+    });
+    controller.enterSampleMode();
+
+    controller.seek(31.25);
+
+    assert.equal(original.currentTime, 1.25);
+    assert.equal(result.currentTime, 1.25);
+    assert.equal(controller.originalTimelineTime(original.currentTime), 31.25);
+});
+
+test('source preview seeks both short clips immediately instead of waiting on the original', () => {
+    const controller = new PreviewController();
+    let resultSeeks = 0;
+    let resultTime = 0;
+    const original = {
+        paused: true,
+        currentTime: 0,
+        playbackRate: 1,
+        requestVideoFrameCallback() {},
+    };
+    const result = {
+        paused: true,
+        playbackRate: 1,
+        get currentTime() { return resultTime; },
+        set currentTime(value) { resultSeeks++; resultTime = value; },
+    };
+    controller.setPairs([{ original, result }]);
+    controller.setSample({
+        start: 30,
+        duration: 3,
+        sourcePreviewPath: '/tmp/source-preview.mp4',
+    });
+    controller.enterSampleMode();
+
+    controller.seek(31.25, { deferPausedResult: true });
+
+    assert.equal(original.currentTime, 1.25);
+    assert.equal(result.currentTime, 1.25);
+    assert.equal(resultSeeks, 1);
+});
+
+test('paused source preview alignment compares the two relative frame timestamps', () => {
+    const controller = new PreviewController();
+    const original = { paused: true, seeking: false, currentTime: 1.04 };
+    const result = { paused: true, seeking: false, currentTime: 1.04, duration: 3 };
+    controller.setPairs([{ original, result }]);
+    controller.setSample({
+        start: 30,
+        duration: 3,
+        sourcePreviewPath: '/tmp/source-preview.mp4',
+    });
+    controller.enterSampleMode();
+    controller.presentedMediaTimes.set(original, 1);
+    controller.presentedMediaTimes.set(result, 1 + 1 / 30);
+
+    assert.equal(controller.pausedAlignmentTarget(original, result), 1);
+});
+
 test('paused timeline seeks can defer result decoding until the original frame is presented', () => {
     const controller = new PreviewController();
     let resultSeeks = 0;
@@ -569,6 +643,8 @@ function loadPluginLogic({ tempFileUtils } = {}) {
         activePreviewPair,
         currentPreviewWindow,
         deleteTempFile,
+        discardCurrentSample,
+        enterSamplePreview,
         getActiveTempCleanupCount: () => activeTempCleanupPromises.size,
         getPreviewPairs: () => previewController.getPairs(),
         getSampleLoopState: () => ({
@@ -1195,22 +1271,24 @@ test('Video2X resize pass keeps its resolution cap and avoids hidden compression
     assert.equal(settings.customArgs, '');
 });
 
-test('Video2X source samples are three-second lossless video-only clips', async () => {
+test('source preview samples are three-second lossless short-GOP clips with source audio', async () => {
     const client = new FFmpegClient();
     let captured;
     client.getPaths = async () => ({ ffmpeg: 'ffmpeg' });
     client._spawnFfmpeg = async (binary, args, options) => { captured = { binary, args, options }; };
-    const result = await client.extractVideoSample({
+    const result = await client.createSourcePreview({
         inputPath: 'input.mp4', durationSec: 20, sampleStart: 8.017, frameRate: 30,
+        sourceAudioCodec: 'aac',
     });
     assert.equal(captured.binary, 'ffmpeg');
     assert.equal(captured.args[captured.args.indexOf('-t') + 1], '3');
-    assert.equal(captured.args.includes('-an'), true);
     assert.equal(captured.args[captured.args.indexOf('-crf') + 1], '0');
+    assert.equal(captured.args[captured.args.indexOf('-g') + 1], '24');
+    assert.equal(captured.args.includes('0:a:0?'), true);
     assert.equal(captured.options.durationSec, 3);
     assert.equal(result.sampleStart, 8);
     assert.equal(result.sampleDurationSec, 3);
-    assert.match(result.samplePath, /eagle-compress-video2x-source-.+\.mp4$/);
+    assert.match(result.samplePath, /eagle-compress-source-preview-.+\.mp4$/);
 });
 
 test('Video2X source samples preserve an exact Chromium frame timestamp', async () => {
@@ -1899,6 +1977,74 @@ test('preview media cleanup releases both active and buffered pairs', () => {
         assert.equal(video.removeCalls, 1);
         assert.equal(video.loadCalls, 1);
     });
+});
+
+test('sample comparison loads the short source proxy into the original pane', () => {
+    const { context, enterSamplePreview, setPreviewTestState } = loadPluginLogic();
+    const elements = new Map();
+    const element = (id) => {
+        if (!elements.has(id)) elements.set(id, {
+            classList: { toggle() {} },
+            dataset: {},
+            disabled: false,
+            hidden: false,
+            setAttribute() {},
+            textContent: '',
+            title: '',
+            value: 'compress',
+        });
+        return elements.get(id);
+    };
+    context.document = { getElementById: element };
+    const primary = new FakeMediaVideo({ currentTime: 30 });
+    const buffer = new FakeMediaVideo();
+    const result = new FakeMediaVideo();
+    const resultBuffer = new FakeMediaVideo();
+    setPreviewTestState({
+        sample: {
+            path: '/tmp/result-sample.mp4',
+            sourcePreviewPath: '/tmp/source-preview.mp4',
+            start: 30,
+            duration: 3,
+            sourceExt: 'mp4',
+        },
+        primary,
+        buffer,
+        result,
+        resultBuffer,
+    });
+
+    enterSamplePreview();
+
+    assert.match(primary.src, /source-preview\.mp4$/);
+    assert.match(result.src, /result-sample\.mp4$/);
+    assert.equal(primary.currentTime, 0);
+    assert.equal(result.currentTime, 0);
+});
+
+test('discarding a sample cleans both comparison clips', async () => {
+    const deleted = [];
+    const { discardCurrentSample, setPreviewTestState } = loadPluginLogic({
+        tempFileUtils: {
+            cleanupOrphanedTempFiles,
+            async deleteFileWithRetry(filePath) { deleted.push(filePath); },
+        },
+    });
+    setPreviewTestState({
+        sample: {
+            path: '/tmp/result-sample.mp4',
+            sourcePreviewPath: '/tmp/source-preview.mp4',
+            start: 30,
+            duration: 3,
+        },
+        primary: fakeVideo(),
+        buffer: fakeVideo(),
+        result: fakeVideo(),
+    });
+
+    await discardCurrentSample();
+
+    assert.deepEqual(deleted.sort(), ['/tmp/result-sample.mp4', '/tmp/source-preview.mp4']);
 });
 
 test('preview pairs switch original and result buffers atomically', () => {

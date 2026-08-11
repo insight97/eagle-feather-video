@@ -835,6 +835,10 @@ function presentedVideoTime(video) {
     return previewController.presentedVideoTime(video);
 }
 
+function originalPreviewTimelineTime(mediaTime) {
+    return previewController.originalTimelineTime(mediaTime);
+}
+
 function originalPreviewVideos() {
     return previewController.originalVideos();
 }
@@ -919,7 +923,9 @@ function primeSampleOriginal(video) {
     video.pause();
     video.playbackRate = 1;
     const seekToSampleStart = () => {
-        if (previewController.getSample() === sample) setVideoTime(video, sample.start, 0.01);
+        if (previewController.getSample() === sample) {
+            setVideoTime(video, previewController.originalMediaTime(sample.start), 0.01);
+        }
     };
     if (video.readyState === video.HAVE_NOTHING) {
         video.addEventListener('loadedmetadata', seekToSampleStart, { once: true });
@@ -933,7 +939,9 @@ async function prepareSampleLoopPair() {
     if (!sample) return false;
     return previewController.prepareSamplePair({
         activeOriginal: previewVideoOriginal,
-        originalSrc: previewVideoOriginal.currentSrc || previewVideoOriginal.src,
+        originalSrc: sample.sourcePreviewPath
+            ? fileUrlFor(sample.sourcePreviewPath)
+            : previewVideoOriginal.currentSrc || previewVideoOriginal.src,
         resultSrc: fileUrlFor(sample.path),
         primeOriginal: primeSampleOriginal,
     });
@@ -1009,13 +1017,10 @@ function handlePreviewSeekInput() {
     seekPreviewTo(start + fraction * duration, { deferPausedResult: true });
 }
 
-// Sample mode only: previewVideoOriginal is still the *full* original file
-// (never clipped), so left alone it would keep playing straight past the
-// sampled slice while previewVideoResult -- the short sample clip -- hits
-// its own end and stops. Jumps both back to the start of the window and
-// keeps playing if they were. Both possible end signals share this guarded
-// path, so a result 'ended' event arriving beside the original's boundary
-// check cannot start a second overlapping seek/play cycle.
+// Sample mode keeps both panes inside the same short timeline window. Jumps
+// both back to its start and keeps playing if they were. Both possible end
+// signals share this guarded path, so adjacent ended events cannot start a
+// second overlapping seek/play cycle.
 async function loopSamplePreview() {
     return previewController.loopSample({
         activeOriginal: previewVideoOriginal,
@@ -1047,7 +1052,8 @@ async function loopFullPreview() {
 // starting perfectly in sync they walk apart over a long clip.
 function handlePreviewTimeUpdate() {
     const { start, duration } = currentPreviewWindow();
-    const relativeTime = clamp(previewVideoOriginal.currentTime - start, 0, duration || 0);
+    const originalTimelineTime = originalPreviewTimelineTime(previewVideoOriginal.currentTime);
+    const relativeTime = clamp(originalTimelineTime - start, 0, duration || 0);
 
     // The original is the master clock. Its sample boundary is the primary
     // loop signal; the result's ended event below remains a fallback for
@@ -1063,7 +1069,7 @@ function handlePreviewTimeUpdate() {
     document.getElementById('preview-time').textContent = `${formatDuration(relativeTime)} / ${formatDuration(duration)}`;
 
     if (previewController.hasResult()) {
-        const originalPresentedTime = presentedVideoTime(previewVideoOriginal);
+        const originalPresentedTime = originalPreviewTimelineTime(presentedVideoTime(previewVideoOriginal));
         const targetResultTime = previewController.isSampleMode()
             ? clamp(originalPresentedTime - start, 0, duration || 0)
             : originalPresentedTime;
@@ -1104,7 +1110,9 @@ function shouldLoopSampleResult(video) {
 
 function discardCurrentSample() {
     const sample = previewController.clearSample();
-    return sample ? deleteTempFile(sample.path) : Promise.resolve();
+    if (!sample) return Promise.resolve();
+    const paths = new Set([sample.path, sample.sourcePreviewPath].filter(Boolean));
+    return Promise.all(Array.from(paths, (filePath) => deleteTempFile(filePath)));
 }
 
 function updateSampleButtonState() {
@@ -1149,6 +1157,10 @@ function enterSamplePreview() {
 
     document.getElementById('preview-result-placeholder').hidden = true;
     previewVideoResult.hidden = false;
+    if (sample.sourcePreviewPath) {
+        previewVideoOriginal.src = fileUrlFor(sample.sourcePreviewPath);
+        primeSampleOriginal(previewVideoOriginal);
+    }
     previewVideoResult.src = fileUrlFor(sample.path);
     updatePreviewAudioSource(sample.hasAudio);
 
@@ -1173,7 +1185,7 @@ function resetSampleMode() {
 // rather than trying to restore a snapshot of "what it looked like before".
 function exitSamplePreview() {
     if (!previewController.isSampleMode()) return;
-    const resumeTime = previewVideoOriginal.currentTime;
+    const resumeTime = originalPreviewTimelineTime(previewVideoOriginal.currentTime);
     resetSampleMode();
     renderActivePreview(resumeTime, true);
 }
@@ -1386,7 +1398,8 @@ function isItemListFocusTarget(el) {
 function seekPreviewBy(deltaSeconds) {
     const { start, duration } = currentPreviewWindow();
     if (duration <= 0) return;
-    seekPreviewTo(clamp(previewVideoOriginal.currentTime + deltaSeconds, start, start + duration));
+    const currentTime = originalPreviewTimelineTime(previewVideoOriginal.currentTime);
+    seekPreviewTo(clamp(currentTime + deltaSeconds, start, start + duration));
     handlePreviewTimeUpdate();
 }
 
@@ -1915,6 +1928,7 @@ async function estimateActiveItemSize() {
             // Selection moved on while this was running -- the sample no
             // longer corresponds to what's on screen, so just discard it.
             void deleteTempFile(result.samplePath);
+            void deleteTempFile(result.sourcePreviewPath);
             setEstimateResult(item.id, '');
             return;
         }
@@ -1923,6 +1937,7 @@ async function estimateActiveItemSize() {
         previewController.setSample({
             itemId: item.id,
             path: result.samplePath,
+            sourcePreviewPath: result.sourcePreviewPath,
             start: result.sampleStart,
             duration: result.sampleDurationSec,
             hasAudio: result.hasAudio ?? (settings.audioMode !== 'remove' && !!srcMeta.audioCodec),

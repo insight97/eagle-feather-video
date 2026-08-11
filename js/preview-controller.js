@@ -78,6 +78,15 @@ class PreviewController {
         this._resultAvailable = false;
     }
     isSampleMode() { return this._mode === 'sample'; }
+    usesSourcePreview() {
+        return !!(this.isSampleMode() && this._sample?.sourcePreviewPath);
+    }
+    originalMediaTime(timelineTime) {
+        return this.usesSourcePreview() ? timelineTime - this._sample.start : timelineTime;
+    }
+    originalTimelineTime(mediaTime) {
+        return this.usesSourcePreview() ? mediaTime + this._sample.start : mediaTime;
+    }
     setResultAvailable(resultAvailable) { this._resultAvailable = !!resultAvailable; }
     hasResult() { return this._resultAvailable; }
 
@@ -162,15 +171,16 @@ class PreviewController {
         const pair = this.activePair();
         if (!pair?.original) return;
         pair.original.playbackRate = 1;
-        this._setTime(pair.original, seconds, tolerance);
+        this._setTime(pair.original, this.originalMediaTime(seconds), tolerance);
         if (!pair.result) return;
         pair.result.playbackRate = 1;
         if (this._resultAvailable && (!this.isSampleMode() || this._sample)) {
-            // A paused timeline seek can use the original's next presented
-            // mediaTime as the result target. Avoid decoding the result at an
-            // approximate currentTime first only to seek it again one frame
-            // later when paused alignment receives that exact timestamp.
+            // A paused full-source seek can use the original's next presented
+            // mediaTime as the result target. When both panes are short sample
+            // clips, seek them together immediately; their relative timelines
+            // already match and paused alignment can correct any rare mismatch.
             const canDeferResult = deferPausedResult
+                && !this.usesSourcePreview()
                 && pair.original.paused
                 && pair.result.paused
                 && typeof pair.original.requestVideoFrameCallback === 'function';
@@ -248,11 +258,11 @@ class PreviewController {
     }
 
     sampleStartSelection(video) {
-        const currentTime = Number(video?.currentTime) || 0;
+        const currentTime = this.originalTimelineTime(Number(video?.currentTime) || 0);
         if (!video || video.seeking) return { time: currentTime, isFrameTime: false };
         const presentedTime = this.presentedMediaTimes.get(video);
         return Number.isFinite(presentedTime) && presentedTime >= 0
-            ? { time: presentedTime, isFrameTime: true }
+            ? { time: this.originalTimelineTime(presentedTime), isFrameTime: true }
             : { time: currentTime, isFrameTime: false };
     }
 
@@ -265,7 +275,7 @@ class PreviewController {
         const originalFrameTime = this.presentedMediaTimes.get(original);
         const resultFrameTime = this.presentedMediaTimes.get(result);
         if (!Number.isFinite(originalFrameTime) || !Number.isFinite(resultFrameTime)) return null;
-        const target = this.isSampleMode() && this._sample
+        const target = this.isSampleMode() && this._sample && !this.usesSourcePreview()
             ? originalFrameTime - this._sample.start
             : originalFrameTime;
         const clampedTarget = Math.max(0, Math.min(
@@ -320,7 +330,7 @@ class PreviewController {
     }
 
     shouldUseSampleBuffer(sample) {
-        return !!sample && String(sample.sourceExt || '').toLowerCase() !== 'webm';
+        return !!sample && (!!sample.sourcePreviewPath || String(sample.sourceExt || '').toLowerCase() !== 'webm');
     }
 
     async prepareSamplePair({ activeOriginal, originalSrc, resultSrc, primeOriginal }) {
@@ -365,7 +375,8 @@ class PreviewController {
         const ready = [pair.original, pair.result].every((video) => (
             video.readyState >= video.HAVE_FUTURE_DATA && !video.seeking
         ));
-        if (!ready || Math.abs(pair.original.currentTime - sample.start) > 0.1 || pair.result.currentTime > 0.1) return null;
+        const originalStart = sample.sourcePreviewPath ? 0 : sample.start;
+        if (!ready || Math.abs(pair.original.currentTime - originalStart) > 0.1 || pair.result.currentTime > 0.1) return null;
         this._preparedSamplePair = null;
         return pair;
     }
