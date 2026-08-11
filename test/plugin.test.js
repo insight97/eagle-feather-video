@@ -2160,6 +2160,50 @@ test('sample loop fallback seeks in place and preserves playback', async () => {
     assert.equal(result.paused, false);
 });
 
+test('sample loop resumes after Chromium marks a naturally ended source as paused', async () => {
+    const controller = new PreviewController();
+    const original = new FakeMediaVideo();
+    const result = new FakeMediaVideo();
+    controller.setPairs([{ original, result }]);
+    controller.setSample({
+        start: 30,
+        duration: 3,
+        sourcePreviewPath: '/tmp/source-preview.mp4',
+    });
+    controller.enterSampleMode();
+    await controller.playInSync({});
+
+    // The HTML media algorithm sets paused=true before dispatching ended.
+    original.currentTime = 3;
+    original.paused = true;
+    original.ended = true;
+    result.currentTime = 3;
+    result.paused = true;
+    result.ended = true;
+    let resumeCalls = 0;
+
+    await controller.loopSample({
+        activeOriginal: original,
+        pause: () => {
+            controller.invalidatePlayRequest();
+            controller.cancelReadyWaits('playback');
+            controller.cancelReadyWaits('resync');
+            controller.pause();
+        },
+        activatePair() {},
+        seek: (seconds) => controller.seek(seconds),
+        play: () => {
+            resumeCalls++;
+            return controller.playInSync({});
+        },
+        prepareNext() {},
+    });
+
+    assert.equal(resumeCalls, 1);
+    assert.equal(original.paused, false);
+    assert.equal(result.paused, false);
+});
+
 test('full preview loops from the beginning and keeps both videos playing', async () => {
     const { context, loopFullPreview, setPreviewTestState } = loadPluginLogic();
     context.document = { getElementById: () => ({ dataset: {}, setAttribute() {}, title: '' }) };

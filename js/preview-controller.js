@@ -16,6 +16,7 @@ class PreviewController {
         };
         this.playRequestId = 0;
         this._playPending = false;
+        this._playbackRequested = false;
         this.samplePreparationGeneration = 0;
         this._preparedSamplePair = null;
         this.sampleLoopInProgress = false;
@@ -309,11 +310,13 @@ class PreviewController {
 
     beginPlayRequest() {
         this._playPending = true;
+        this._playbackRequested = true;
         return ++this.playRequestId;
     }
 
     invalidatePlayRequest() {
         this._playPending = false;
+        this._playbackRequested = false;
         this.playRequestId++;
     }
 
@@ -385,7 +388,10 @@ class PreviewController {
         const sample = this._sample;
         if (this.sampleLoopInProgress || !this.isSampleMode() || !sample) return;
         this.sampleLoopInProgress = true;
-        const wasPlaying = this._playPending || !activeOriginal.paused;
+        // Chromium sets paused=true before dispatching a natural ended event.
+        // Preserve the user's explicit playback intent so a sample boundary
+        // cannot be mistaken for a manual pause.
+        const wasPlaying = this._playbackRequested || this._playPending || !activeOriginal.paused;
         pause();
         const nextPair = this.takePreparedSamplePair(sample, activeOriginal);
         if (nextPair) activatePair(nextPair);
@@ -415,6 +421,7 @@ class PreviewController {
         } catch (error) {
             this.cancelReadyWaits('playback');
             if (this.isCurrentPlayRequest(requestId)) {
+                this._playbackRequested = false;
                 pair.original.pause();
                 pair.result?.pause();
                 if (error.code === 'MEDIA_TIMEOUT') onTimeout?.();
@@ -432,7 +439,7 @@ class PreviewController {
         const pair = this.activePair();
         if (!pair?.original || !pair.result) return;
         this.resyncInProgress = true;
-        const wasPlaying = this._playPending || !pair.original.paused;
+        const wasPlaying = this._playbackRequested || this._playPending || !pair.original.paused;
         pair.original.pause();
         pair.result.pause();
         this._setTime(pair.original, originalTime, 0.001);
