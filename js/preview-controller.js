@@ -130,8 +130,11 @@ class PreviewController {
     }
 
     playbackRateForDrift(drift) {
-        if (Math.abs(drift) < 0.04) return 1;
-        return Math.min(1.05, Math.max(0.95, 1 + drift * 0.2));
+        // Presented media times advance in frame-sized steps. Keep only a
+        // narrow dead zone for compositor jitter, then converge quickly enough
+        // for the three-second sample loop to benefit from the correction.
+        if (Math.abs(drift) < 0.01) return 1;
+        return Math.min(1.05, Math.max(0.95, 1 + drift));
     }
 
     updateAudioSource({ resultHasAudio }) {
@@ -355,15 +358,11 @@ class PreviewController {
         try {
             await Promise.all(videos.map((video) => this.waitForReady(video, 'playback')));
             if (!this.isCurrentPlayRequest(requestId)) return;
-            if (this._resultAvailable && pair.result) {
-                await pair.result.play();
-                await this.waitForPresentedFrame(pair.result);
-                if (!this.isCurrentPlayRequest(requestId)) {
-                    pair.result.pause();
-                    return;
-                }
-            }
-            await pair.original.play();
+            // Issue every play request in the same JavaScript turn. Waiting
+            // for the result to present a frame before starting the original
+            // permanently gave the result a one-frame head start that fell
+            // inside the old drift-correction dead zone.
+            await Promise.all(videos.map((video) => video.play()));
         } catch (error) {
             this.cancelReadyWaits('playback');
             if (this.isCurrentPlayRequest(requestId)) {

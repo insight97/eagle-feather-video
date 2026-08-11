@@ -819,8 +819,8 @@ function cancelPendingVideoReadyWaits(scope = 'playback') {
 
 // play() resolves when the media element enters the playing state, which can
 // still be before Chromium submits the first decoded frame to the compositor.
-// Waiting for the video-frame callback prevents the freshly encoded side from
-// visibly starting behind an original whose paused frame is already rendered.
+// The single-video preview priming path waits for that presented frame before
+// pausing again, so Chromium leaves a real frame visible instead of a blank.
 function waitForPresentedVideoFrame(video) {
     return previewController.waitForPresentedFrame(video);
 }

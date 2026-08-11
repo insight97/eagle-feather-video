@@ -1484,6 +1484,30 @@ class FakeMediaVideo extends EventTarget {
     }
 }
 
+test('preview starts both videos before either side can advance a frame', async () => {
+    const controller = new PreviewController();
+    let resultFrameCallback = null;
+    const original = new FakeMediaVideo();
+    const result = new FakeMediaVideo({
+        requestVideoFrameCallback(callback) {
+            resultFrameCallback = callback;
+            return 1;
+        },
+        cancelVideoFrameCallback() {},
+    });
+    controller.setPairs([{ original, result }]);
+    controller.setResultAvailable(true);
+
+    const playing = controller.playInSync({});
+    await new Promise(setImmediate);
+
+    assert.equal(result.playCalls, 1);
+    assert.equal(original.playCalls, 1, 'the original must start before the result presents its first frame');
+
+    resultFrameCallback?.(0, { mediaTime: 1 / 30 });
+    await playing;
+});
+
 test('preview timeline switches between full video and sample windows', () => {
     const { currentPreviewWindow, setPreviewTestState } = loadPluginLogic();
     const primary = fakeVideo({ duration: 120 });
@@ -1798,12 +1822,19 @@ test('sample loop activates a prepared pair and resumes both videos', async () =
     assert.equal(resultBuffer.paused, false);
 });
 
-test('preview drift correction ignores tiny drift and clamps gentle catch-up', () => {
+test('preview drift correction ignores subframe jitter and closes one-frame drift within a short sample', () => {
     const { previewDriftPlaybackRate } = loadPluginLogic();
-    assert.equal(previewDriftPlaybackRate(0.02), 1);
-    assert.equal(previewDriftPlaybackRate(0.1), 1.02);
+    assert.equal(previewDriftPlaybackRate(0.005), 1);
+    assert.equal(previewDriftPlaybackRate(0.02), 1.02);
+    assert.equal(previewDriftPlaybackRate(0.1), 1.05);
     assert.equal(previewDriftPlaybackRate(1), 1.05);
     assert.equal(previewDriftPlaybackRate(-1), 0.95);
+
+    let drift = 1 / 30;
+    for (let frame = 0; frame < 60; frame++) {
+        drift -= (previewDriftPlaybackRate(drift) - 1) / 60;
+    }
+    assert.ok(Math.abs(drift) < 1 / 60, `one-frame drift remained ${drift}s after one second`);
 });
 
 test('preview zoom preserves a dragged focal point and recenters at minimum', () => {
