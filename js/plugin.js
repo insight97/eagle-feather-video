@@ -985,8 +985,8 @@ function currentPreviewWindow() {
     return previewController.currentWindow(mediaDuration);
 }
 
-function seekPreviewTo(seconds) {
-    previewController.seek(seconds);
+function seekPreviewTo(seconds, options) {
+    previewController.seek(seconds, options);
 }
 
 function previewDriftPlaybackRate(drift) {
@@ -1006,7 +1006,7 @@ function handlePreviewSeekInput() {
     const { start, duration } = currentPreviewWindow();
     if (duration <= 0) return;
     const fraction = parseInt(document.getElementById('preview-seek').value, 10) / 1000;
-    seekPreviewTo(start + fraction * duration);
+    seekPreviewTo(start + fraction * duration, { deferPausedResult: true });
 }
 
 // Sample mode only: previewVideoOriginal is still the *full* original file

@@ -458,6 +458,48 @@ test('paused comparison realigns a subframe mismatch from presented media times'
     assert.equal(controller.pausedAlignmentTarget(original, result), null);
 });
 
+test('paused timeline seeks can defer result decoding until the original frame is presented', () => {
+    const controller = new PreviewController();
+    let resultSeeks = 0;
+    let resultTime = 0.5;
+    const original = {
+        paused: true,
+        seeking: false,
+        currentTime: 3,
+        playbackRate: 1,
+        requestVideoFrameCallback() {},
+    };
+    const result = {
+        paused: true,
+        seeking: false,
+        playbackRate: 1,
+        get currentTime() { return resultTime; },
+        set currentTime(value) { resultSeeks++; resultTime = value; },
+    };
+    controller.setPairs([{ original, result }]);
+    controller.setSample({ start: 3, duration: 3 });
+    controller.enterSampleMode();
+
+    controller.seek(3.038, { deferPausedResult: true });
+
+    assert.equal(original.currentTime, 3.038);
+    assert.equal(resultSeeks, 0);
+});
+
+test('paused timeline seek falls back to immediate result positioning without frame callbacks', () => {
+    const controller = new PreviewController();
+    const original = { paused: true, currentTime: 3, playbackRate: 1 };
+    const result = { paused: true, currentTime: 0, playbackRate: 1 };
+    controller.setPairs([{ original, result }]);
+    controller.setSample({ start: 3, duration: 3 });
+    controller.enterSampleMode();
+
+    controller.seek(3.5, { deferPausedResult: true });
+
+    assert.equal(original.currentTime, 3.5);
+    assert.equal(result.currentTime, 0.5);
+});
+
 test('presented-frame tracking notifies paused alignment after storing mediaTime', () => {
     const controller = new PreviewController();
     let frameCallback;
@@ -534,6 +576,7 @@ function loadPluginLogic({ tempFileUtils } = {}) {
             hasPreparedSamplePair: previewController.hasPreparedSamplePair(),
         }),
         invalidateSamplePreparation: () => previewController.invalidateSamplePreparation(),
+        handlePreviewSeekInput,
         isVideoItem,
         loopFullPreview,
         loopSamplePreview,
@@ -1768,6 +1811,52 @@ test('paused sample comparison corrects the visible result frame below the playb
 
     assert.equal(alignPausedPreviewFrames(), true);
     assert.equal(result.currentTime, 0);
+});
+
+test('paused timeline input seeks the result at most once after exact frame alignment', () => {
+    const {
+        alignPausedPreviewFrames,
+        context,
+        handlePreviewSeekInput,
+        setPresentedMediaTime,
+        setPreviewTestState,
+    } = loadPluginLogic();
+    let resultSeeks = 0;
+    let resultTime = 0.5;
+    const primary = fakeVideo({
+        paused: true,
+        seeking: false,
+        currentTime: 3,
+        duration: 6,
+        requestVideoFrameCallback() {},
+    });
+    const result = {
+        ...fakeVideo({ paused: true, seeking: false, duration: 3 }),
+        get currentTime() { return resultTime; },
+        set currentTime(value) { resultSeeks++; resultTime = value; },
+    };
+    setPreviewTestState({
+        mode: 'sample',
+        sample: { start: 3, duration: 3 },
+        resultAvailable: true,
+        primary,
+        buffer: fakeVideo(),
+        result,
+    });
+    context.document = {
+        getElementById(id) {
+            assert.equal(id, 'preview-seek');
+            return { value: '13' };
+        },
+    };
+
+    handlePreviewSeekInput();
+    setPresentedMediaTime(primary, 3);
+    setPresentedMediaTime(result, 1 / 30);
+    alignPausedPreviewFrames();
+
+    assert.equal(resultTime, 0);
+    assert.equal(resultSeeks, 1);
 });
 
 test('preview audio uses one source and falls back to the original', () => {

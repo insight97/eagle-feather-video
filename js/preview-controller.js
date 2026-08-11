@@ -158,7 +158,7 @@ class PreviewController {
         });
     }
 
-    seek(seconds, { tolerance = 0.001 } = {}) {
+    seek(seconds, { tolerance = 0.001, deferPausedResult = false } = {}) {
         const pair = this.activePair();
         if (!pair?.original) return;
         pair.original.playbackRate = 1;
@@ -166,6 +166,15 @@ class PreviewController {
         if (!pair.result) return;
         pair.result.playbackRate = 1;
         if (this._resultAvailable && (!this.isSampleMode() || this._sample)) {
+            // A paused timeline seek can use the original's next presented
+            // mediaTime as the result target. Avoid decoding the result at an
+            // approximate currentTime first only to seek it again one frame
+            // later when paused alignment receives that exact timestamp.
+            const canDeferResult = deferPausedResult
+                && pair.original.paused
+                && pair.result.paused
+                && typeof pair.original.requestVideoFrameCallback === 'function';
+            if (canDeferResult) return;
             const resultSeconds = this.isSampleMode() ? seconds - this._sample.start : seconds;
             this._setTime(pair.result, resultSeconds, tolerance);
         }
