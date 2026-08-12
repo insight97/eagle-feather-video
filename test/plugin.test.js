@@ -653,6 +653,7 @@ function loadPluginLogic({ tempFileUtils } = {}) {
         }),
         invalidateSamplePreparation: () => previewController.invalidateSamplePreparation(),
         handlePreviewSeekInput,
+        handleKeyboardShortcut,
         isVideoItem,
         loopFullPreview,
         loopSamplePreview,
@@ -703,6 +704,52 @@ function loadPluginLogic({ tempFileUtils } = {}) {
     vm.runInContext(instrumentedSource, context);
     return { context, ...context.__testExports };
 }
+
+test('global keyboard shortcuts preserve native controls and support the platform modifier', () => {
+    const { context, handleKeyboardShortcut } = loadPluginLogic();
+    const interactiveTargets = [
+        { tagName: 'BUTTON', closest: () => ({}) },
+        { tagName: 'INPUT', id: 'preview-seek', closest: () => ({}) },
+        { tagName: 'SUMMARY', closest: () => ({}) },
+        { tagName: 'DIV', isContentEditable: true, closest: () => ({}) },
+    ];
+
+    for (const target of interactiveTargets) {
+        let prevented = false;
+        handleKeyboardShortcut({
+            target,
+            code: target.tagName === 'INPUT' ? 'ArrowRight' : 'Space',
+            ctrlKey: false,
+            metaKey: false,
+            altKey: false,
+            shiftKey: false,
+            repeat: false,
+            preventDefault() { prevented = true; },
+        });
+        assert.equal(prevented, false, `${target.tagName} should retain its native keyboard behavior`);
+    }
+
+    let sampleClicks = 0;
+    let prevented = false;
+    context.document = {
+        getElementById(id) {
+            assert.equal(id, 'estimate-size-button');
+            return { click() { sampleClicks++; } };
+        },
+    };
+    handleKeyboardShortcut({
+        target: { tagName: 'BODY', closest: () => null },
+        code: 'Backslash',
+        ctrlKey: false,
+        metaKey: true,
+        altKey: false,
+        shiftKey: false,
+        repeat: false,
+        preventDefault() { prevented = true; },
+    });
+    assert.equal(sampleClicks, 1);
+    assert.equal(prevented, true);
+});
 
 test('unsupported upscale factors automatically fall back to a model-supported scale', () => {
     const { chooseSupportedUpscaleFactor } = loadPluginLogic();

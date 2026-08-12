@@ -1387,8 +1387,10 @@ function setupSelectionHelp() {
 const PREVIEW_KEYBOARD_SEEK_STEP = 5;
 const PREVIEW_KEYBOARD_VOLUME_STEP = 0.1;
 
-function isTypingTarget(el) {
-    return el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA';
+function isInteractiveShortcutTarget(el) {
+    if (!el) return false;
+    if (el.isContentEditable) return true;
+    return !!el.closest?.('button, input, select, textarea, summary, a[href], [contenteditable="true"], [role="button"], [role="tab"]');
 }
 
 function isItemListFocusTarget(el) {
@@ -1457,50 +1459,53 @@ function removeSelectedItemsFromList() {
     if (blockedIds.size > 0) log(`另有 ${blockedIds.size} 支正在壓縮或存檔，未移除`);
 }
 
+function handleKeyboardShortcut(event) {
+    if (isInteractiveShortcutTarget(event.target)) return;
+    const primaryModifier = event.ctrlKey || event.metaKey;
+
+    if (event.code === 'Space' || (event.code === 'Enter' && !primaryModifier && !event.altKey && !event.shiftKey)) {
+        if (!event.repeat) togglePreviewPlayPause();
+    } else if (primaryModifier && event.code === 'ArrowLeft') {
+        seekPreviewBy(-PREVIEW_KEYBOARD_SEEK_STEP);
+    } else if (primaryModifier && event.code === 'ArrowRight') {
+        seekPreviewBy(PREVIEW_KEYBOARD_SEEK_STEP);
+    } else if (primaryModifier && event.code === 'ArrowUp') {
+        adjustPreviewVolume(PREVIEW_KEYBOARD_VOLUME_STEP);
+    } else if (primaryModifier && event.code === 'ArrowDown') {
+        adjustPreviewVolume(-PREVIEW_KEYBOARD_VOLUME_STEP);
+    } else if (primaryModifier && event.code === 'Backslash') {
+        document.getElementById('estimate-size-button').click();
+    } else if (primaryModifier && event.code === 'Enter') {
+        document.getElementById('start-selected-button').click();
+    } else if (primaryModifier && event.code === 'Delete') {
+        if (activeItemId) handleDiscardClick(activeItemId);
+    } else if (event.code === 'Delete' && isItemListFocusTarget(event.target)) {
+        removeSelectedItemsFromList();
+    } else if (primaryModifier && event.code === 'End') {
+        if (activeItemId) confirmSave(activeItemId, 'replace');
+    } else if (primaryModifier && event.code === 'Insert') {
+        if (activeItemId) confirmSave(activeItemId, 'new');
+    } else if (primaryModifier && event.code === 'PageUp') {
+        zoomPreviewBy(PREVIEW_ZOOM_FACTOR);
+    } else if (primaryModifier && event.code === 'PageDown') {
+        zoomPreviewBy(1 / PREVIEW_ZOOM_FACTOR);
+    } else if (event.code === 'ArrowUp') {
+        panPreviewVertically(PREVIEW_KEYBOARD_PAN_STEP);
+    } else if (event.code === 'ArrowDown') {
+        panPreviewVertically(-PREVIEW_KEYBOARD_PAN_STEP);
+    } else if (event.code === 'ArrowLeft') {
+        stepActiveItem(-1);
+    } else if (event.code === 'ArrowRight') {
+        stepActiveItem(1);
+    } else {
+        return; // not a shortcut we handle -- don't preventDefault it
+    }
+
+    event.preventDefault();
+}
+
 function setupKeyboardShortcuts() {
-    document.addEventListener('keydown', (event) => {
-        if (isTypingTarget(event.target) && event.target.id !== 'preview-seek') return;
-
-        if (event.code === 'Space' || (event.code === 'Enter' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey)) {
-            if (!event.repeat) togglePreviewPlayPause();
-        } else if (event.ctrlKey && event.code === 'ArrowLeft') {
-            seekPreviewBy(-PREVIEW_KEYBOARD_SEEK_STEP);
-        } else if (event.ctrlKey && event.code === 'ArrowRight') {
-            seekPreviewBy(PREVIEW_KEYBOARD_SEEK_STEP);
-        } else if (event.ctrlKey && event.code === 'ArrowUp') {
-            adjustPreviewVolume(PREVIEW_KEYBOARD_VOLUME_STEP);
-        } else if (event.ctrlKey && event.code === 'ArrowDown') {
-            adjustPreviewVolume(-PREVIEW_KEYBOARD_VOLUME_STEP);
-        } else if (event.ctrlKey && event.code === 'Backslash') {
-            document.getElementById('estimate-size-button').click();
-        } else if (event.ctrlKey && event.code === 'Enter') {
-            document.getElementById('start-selected-button').click();
-        } else if (event.ctrlKey && event.code === 'Delete') {
-            if (activeItemId) handleDiscardClick(activeItemId);
-        } else if (event.code === 'Delete' && isItemListFocusTarget(event.target)) {
-            removeSelectedItemsFromList();
-        } else if (event.ctrlKey && event.code === 'End') {
-            if (activeItemId) confirmSave(activeItemId, 'replace');
-        } else if (event.ctrlKey && event.code === 'Insert') {
-            if (activeItemId) confirmSave(activeItemId, 'new');
-        } else if (event.ctrlKey && event.code === 'PageUp') {
-            zoomPreviewBy(PREVIEW_ZOOM_FACTOR);
-        } else if (event.ctrlKey && event.code === 'PageDown') {
-            zoomPreviewBy(1 / PREVIEW_ZOOM_FACTOR);
-        } else if (event.code === 'ArrowUp') {
-            panPreviewVertically(PREVIEW_KEYBOARD_PAN_STEP);
-        } else if (event.code === 'ArrowDown') {
-            panPreviewVertically(-PREVIEW_KEYBOARD_PAN_STEP);
-        } else if (event.code === 'ArrowLeft') {
-            stepActiveItem(-1);
-        } else if (event.code === 'ArrowRight') {
-            stepActiveItem(1);
-        } else {
-            return; // not a shortcut we handle -- don't preventDefault it
-        }
-
-        event.preventDefault();
-    });
+    document.addEventListener('keydown', handleKeyboardShortcut);
 }
 
 // ---- save / discard ----
