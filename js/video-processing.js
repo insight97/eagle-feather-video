@@ -62,17 +62,27 @@ class VideoProcessing {
         });
         try {
             const result = await this.ffmpeg.estimateOutputSize({
-                inputPath,
+                // Encode the exact short clip shown in the original pane.
+                // Re-seeking the full source independently can select an
+                // adjacent frame at the sample boundary, especially for VFR
+                // inputs. A shared input gives both comparison panes the same
+                // frame sequence and zero-based timestamps.
+                inputPath: sourcePreview.samplePath,
                 settings,
                 durationSec: sourceMeta.durationSec,
                 frameRate: sourceMeta.frameRate,
-                sourceAudioCodec: sourceMeta.audioCodec,
+                sourceAudioCodec: sourceMeta.audioCodec ? 'aac' : null,
                 sourceAudioBitrateKbps: sourceMeta.audioBitrateKbps,
-                sampleStart: sourcePreview.sampleStart,
+                sampleStart: 0,
                 sampleStartIsFrameTime: true,
                 signal,
             });
-            return { ...result, sourcePreviewPath: sourcePreview.samplePath };
+            return {
+                ...result,
+                sourcePreviewPath: sourcePreview.samplePath,
+                sampleStart: sourcePreview.sampleStart,
+                sampleDurationSec: sourcePreview.sampleDurationSec,
+            };
         } catch (error) {
             await this._delete(sourcePreview.samplePath);
             throw error;
@@ -360,6 +370,7 @@ class VideoProcessing {
             durationSec: sourceMeta.durationSec,
             frameRate: sourceMeta.frameRate,
             sourceAudioCodec: sourceMeta.audioCodec,
+            sourceAudioBitrateKbps: sourceMeta.audioBitrateKbps,
             sampleStart,
             sampleStartIsFrameTime,
             signal,

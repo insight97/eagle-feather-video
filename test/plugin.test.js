@@ -186,11 +186,15 @@ test('VideoProcessing keeps sample estimation behind the same processing seam', 
     assert.equal(result.estimatedBytes, 250);
     assert.equal(result.sourcePreviewPath, '/tmp/source-preview.mp4');
     assert.equal(previewCaptured.sourceAudioCodec, 'aac');
+    assert.equal(previewCaptured.sourceAudioBitrateKbps, 128);
+    assert.equal(captured.inputPath, '/tmp/source-preview.mp4');
     assert.equal(captured.durationSec, 20);
     assert.equal(captured.sourceAudioCodec, 'aac');
-    assert.equal(captured.sampleStart, 6);
+    assert.equal(captured.sampleStart, 0);
     assert.equal(captured.sampleStartIsFrameTime, true);
     assert.equal(captured.frameRate, 30);
+    assert.equal(result.sampleStart, 6);
+    assert.equal(result.sampleDurationSec, 3);
 });
 
 test('VideoProcessing keeps AI resize and output validation behind its seam', async () => {
@@ -558,6 +562,29 @@ test('paused timeline seeks can defer result decoding until the original frame i
 
     assert.equal(original.currentTime, 3.038);
     assert.equal(resultSeeks, 0);
+});
+
+test('paused seeks discard stale presented frames before aligning the result', () => {
+    const controller = new PreviewController();
+    const original = {
+        paused: true,
+        seeking: false,
+        currentTime: 1,
+        playbackRate: 1,
+        requestVideoFrameCallback() {},
+    };
+    const result = { paused: true, seeking: false, currentTime: 0.5, duration: 10 };
+    controller.setPairs([{ original, result }]);
+    controller.setSample({ start: 0, duration: 10 });
+    controller.enterSampleMode();
+    controller.presentedMediaTimes.set(original, 1);
+    controller.presentedMediaTimes.set(result, 0.5);
+
+    controller.seek(4, { deferPausedResult: true });
+
+    assert.equal(controller.pausedAlignmentTarget(original, result), null);
+    controller.presentedMediaTimes.set(original, 4);
+    assert.equal(controller.pausedAlignmentTarget(original, result), 4);
 });
 
 test('paused timeline seek falls back to immediate result positioning without frame callbacks', () => {
@@ -1325,13 +1352,14 @@ test('source preview samples are three-second lossless short-GOP clips with sour
     client._spawnFfmpeg = async (binary, args, options) => { captured = { binary, args, options }; };
     const result = await client.createSourcePreview({
         inputPath: 'input.mp4', durationSec: 20, sampleStart: 8.017, frameRate: 30,
-        sourceAudioCodec: 'aac',
+        sourceAudioCodec: 'aac', sourceAudioBitrateKbps: 128,
     });
     assert.equal(captured.binary, 'ffmpeg');
     assert.equal(captured.args[captured.args.indexOf('-t') + 1], '3');
     assert.equal(captured.args[captured.args.indexOf('-crf') + 1], '0');
     assert.equal(captured.args[captured.args.indexOf('-g') + 1], '24');
     assert.equal(captured.args.includes('0:a:0?'), true);
+    assert.equal(captured.args.includes('128k'), true);
     assert.equal(captured.options.durationSec, 3);
     assert.equal(result.sampleStart, 8);
     assert.equal(result.sampleDurationSec, 3);

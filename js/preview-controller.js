@@ -171,6 +171,11 @@ class PreviewController {
     seek(seconds, { tolerance = 0.001, deferPausedResult = false } = {}) {
         const pair = this.activePair();
         if (!pair?.original) return;
+        // A seek invalidates the last compositor-presented frame for both
+        // panes. Keeping those timestamps lets paused alignment act on the
+        // frame from before the seek while the new frame is still decoding.
+        this.presentedMediaTimes.delete(pair.original);
+        if (pair.result) this.presentedMediaTimes.delete(pair.result);
         pair.original.playbackRate = 1;
         this._setTime(pair.original, this.originalMediaTime(seconds), tolerance);
         if (!pair.result) return;
@@ -275,7 +280,7 @@ class PreviewController {
             || result.seeking) return null;
         const originalFrameTime = this.presentedMediaTimes.get(original);
         const resultFrameTime = this.presentedMediaTimes.get(result);
-        if (!Number.isFinite(originalFrameTime) || !Number.isFinite(resultFrameTime)) return null;
+        if (!Number.isFinite(originalFrameTime)) return null;
         const target = this.isSampleMode() && this._sample && !this.usesSourcePreview()
             ? originalFrameTime - this._sample.start
             : originalFrameTime;
@@ -283,7 +288,9 @@ class PreviewController {
             target,
             Number.isFinite(result.duration) && result.duration > 0 ? result.duration : target,
         ));
-        return Math.abs(clampedTarget - resultFrameTime) > 0.001 ? clampedTarget : null;
+        return !Number.isFinite(resultFrameTime) || Math.abs(clampedTarget - resultFrameTime) > 0.001
+            ? clampedTarget
+            : null;
     }
 
     waitForPresentedFrame(video) {

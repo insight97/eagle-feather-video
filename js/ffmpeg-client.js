@@ -503,6 +503,7 @@ class FFmpegClient {
         sampleStart,
         frameRate,
         sourceAudioCodec,
+        sourceAudioBitrateKbps,
         sampleStartIsFrameTime = false,
         signal,
     }) {
@@ -517,8 +518,11 @@ class FFmpegClient {
         const accurateSeekSec = Math.min(2, resolvedStart);
         const fastSeekSec = resolvedStart - accurateSeekSec;
         const samplePath = path.join(os.tmpdir(), `eagle-compress-source-preview-${Date.now()}-${Math.random().toString(36).slice(2)}.mp4`);
+        const previewAudioBitrateKbps = Number(sourceAudioBitrateKbps) > 0
+            ? Math.max(32, Math.round(Number(sourceAudioBitrateKbps)))
+            : 160;
         const audioArgs = sourceAudioCodec
-            ? ['-map', '0:a:0?', '-c:a', 'aac', '-b:a', '160k']
+            ? ['-map', '0:a:0?', '-c:a', 'aac', '-b:a', `${previewAudioBitrateKbps}k`]
             : ['-an'];
         const args = [
             '-y',
