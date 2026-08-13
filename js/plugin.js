@@ -802,8 +802,8 @@ function updatePreviewPlayPauseIcon() {
     button.title = label;
 }
 
-function updatePreviewAudioSource(resultHasAudio) {
-    previewController.updateAudioSource({ resultHasAudio });
+function updatePreviewAudioSource() {
+    previewController.updateAudioSource();
 }
 
 // A readyState check alone is insufficient after assigning currentTime:
@@ -1162,7 +1162,7 @@ function enterSamplePreview() {
         primeSampleOriginal(previewVideoOriginal);
     }
     previewVideoResult.src = fileUrlFor(sample.path);
-    updatePreviewAudioSource(sample.hasAudio);
+    updatePreviewAudioSource();
 
     applyPreviewZoom();
     pausePreviewPlayback();
@@ -1229,7 +1229,7 @@ function renderActivePreview(resumeTime = null, preserveZoom = false) {
         actions.hidden = true;
         releasePreviewMediaSources();
         previewController.setResultAvailable(false);
-        updatePreviewAudioSource(false);
+        updatePreviewAudioSource();
         return;
     }
 
@@ -1297,7 +1297,7 @@ function renderActivePreview(resumeTime = null, preserveZoom = false) {
     });
 
     previewController.setResultAvailable(!!result);
-    updatePreviewAudioSource(!!result?.outMeta?.audioCodec);
+    updatePreviewAudioSource();
     if (result) {
         resultPlaceholder.hidden = true;
         previewVideoResult.hidden = false;

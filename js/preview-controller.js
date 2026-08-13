@@ -147,10 +147,13 @@ class PreviewController {
         return Math.min(1.05, Math.max(0.95, 1 + drift));
     }
 
-    updateAudioSource({ resultHasAudio }) {
-        const useResultAudio = this._resultAvailable && resultHasAudio;
-        this.originalVideos().forEach((video) => { video.muted = useResultAudio; });
-        this.resultVideos().forEach((video) => { video.muted = !useResultAudio; });
+    updateAudioSource() {
+        // The original is the comparison's master clock and always runs at
+        // 1x. Result playback is deliberately sped up or slowed down to close
+        // visual drift, so letting it provide audio would repeatedly
+        // time-stretch the soundtrack as the correction rate changes.
+        this.originalVideos().forEach((video) => { video.muted = false; });
+        this.resultVideos().forEach((video) => { video.muted = true; });
     }
 
     pause() {

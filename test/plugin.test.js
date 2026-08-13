@@ -2012,18 +2012,18 @@ test('paused timeline input seeks the result at most once after exact frame alig
     assert.equal(resultSeeks, 1);
 });
 
-test('preview audio uses one source and falls back to the original', () => {
+test('comparison audio stays on the master clock while result playback speed is corrected', () => {
     const { setPreviewTestState, updatePreviewAudioSource } = loadPluginLogic();
     const primary = fakeVideo();
     const buffer = fakeVideo();
-    const result = fakeVideo();
+    const result = fakeVideo({ playbackRate: 1.03 });
     setPreviewTestState({ resultAvailable: true, primary, buffer, result });
-    updatePreviewAudioSource(true);
-    assert.equal(primary.muted, true);
-    assert.equal(buffer.muted, true);
-    assert.equal(result.muted, false);
+    updatePreviewAudioSource();
+    assert.equal(primary.muted, false);
+    assert.equal(buffer.muted, false);
+    assert.equal(result.muted, true);
 
-    updatePreviewAudioSource(false);
+    updatePreviewAudioSource();
     assert.equal(primary.muted, false);
     assert.equal(buffer.muted, false);
     assert.equal(result.muted, true);
