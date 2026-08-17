@@ -749,9 +749,24 @@ function resetPreviewZoom() {
     applyPreviewZoom();
 }
 
-function zoomPreviewBy(factor) {
-    previewController.zoomBy(factor);
+function zoomPreviewBy(factor, focalPoint) {
+    previewController.zoomBy(factor, focalPoint);
     applyPreviewZoom();
+}
+
+function previewZoomFocalPoint(event, viewport) {
+    const pane = event.target?.closest?.('.preview-pane');
+    const reference = pane || viewport;
+    const rect = reference?.getBoundingClientRect?.();
+    if (!rect || !Number.isFinite(rect.width) || !Number.isFinite(rect.height)) {
+        return { x: 0, y: 0 };
+    }
+    const clientX = Number.isFinite(event.clientX) ? event.clientX : rect.left + rect.width / 2;
+    const clientY = Number.isFinite(event.clientY) ? event.clientY : rect.top + rect.height / 2;
+    return {
+        x: clientX - rect.left - rect.width / 2,
+        y: clientY - rect.top - rect.height / 2,
+    };
 }
 
 function panPreviewVertically(deltaY) {
@@ -761,7 +776,9 @@ function panPreviewVertically(deltaY) {
 
 function handlePreviewWheel(event) {
     event.preventDefault();
-    zoomPreviewBy(event.deltaY < 0 ? PREVIEW_ZOOM_FACTOR : 1 / PREVIEW_ZOOM_FACTOR);
+    const viewport = event.currentTarget || document.getElementById('preview-viewport');
+    const focalPoint = previewZoomFocalPoint(event, viewport);
+    zoomPreviewBy(event.deltaY < 0 ? PREVIEW_ZOOM_FACTOR : 1 / PREVIEW_ZOOM_FACTOR, focalPoint);
 }
 
 // Dragging anywhere in the viewport (spanning both panes) pans both at once

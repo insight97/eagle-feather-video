@@ -108,7 +108,7 @@ class PreviewController {
         return this.getZoom();
     }
 
-    zoomBy(factor) {
+    zoomBy(factor, focalPoint = { x: 0, y: 0 }) {
         const previousScale = this._zoom.scale;
         const scale = Math.min(12, Math.max(1, previousScale * factor));
         if (scale === 1) {
@@ -116,8 +116,10 @@ class PreviewController {
             this._zoom.ty = 0;
         } else if (previousScale > 0) {
             const ratio = scale / previousScale;
-            this._zoom.tx *= ratio;
-            this._zoom.ty *= ratio;
+            const focalX = Number.isFinite(focalPoint?.x) ? focalPoint.x : 0;
+            const focalY = Number.isFinite(focalPoint?.y) ? focalPoint.y : 0;
+            this._zoom.tx = focalX + (this._zoom.tx - focalX) * ratio;
+            this._zoom.ty = focalY + (this._zoom.ty - focalY) * ratio;
         }
         this._zoom.scale = scale;
         return this.getZoom();

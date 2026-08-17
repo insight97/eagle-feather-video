@@ -680,6 +680,7 @@ function loadPluginLogic({ tempFileUtils } = {}) {
         }),
         invalidateSamplePreparation: () => previewController.invalidateSamplePreparation(),
         handlePreviewSeekInput,
+        handlePreviewWheel,
         handleKeyboardShortcut,
         isVideoItem,
         loopFullPreview,
@@ -2374,6 +2375,36 @@ test('preview zoom preserves a dragged focal point and recenters at minimum', ()
     assert.equal(zoom.scale, 1);
     assert.equal(zoom.tx, 0);
     assert.equal(zoom.ty, 0);
+});
+
+test('preview wheel zoom follows the pointer within its pane', () => {
+    const { handlePreviewWheel, getPreviewZoom, setPreviewTestState } = loadPluginLogic();
+    const primary = fakeVideo();
+    const buffer = fakeVideo();
+    const result = fakeVideo();
+    const pane = {
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 300 }),
+    };
+    const viewport = {
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+    };
+    setPreviewTestState({ primary, buffer, result });
+
+    let prevented = false;
+    handlePreviewWheel({
+        clientX: 600,
+        clientY: 100,
+        currentTarget: viewport,
+        deltaY: -1,
+        preventDefault() { prevented = true; },
+        target: { closest: () => pane },
+    });
+
+    const zoom = getPreviewZoom();
+    assert.equal(prevented, true);
+    assert.equal(zoom.scale, 1.35);
+    assert.equal(zoom.tx, -70);
+    assert.equal(zoom.ty, 17.5);
 });
 
 test('sample loop ignores stale ended events after seeking back to the start', () => {
