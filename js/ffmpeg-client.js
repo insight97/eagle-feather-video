@@ -117,8 +117,11 @@ function buildMetadataRotationArgs({
         '-i', inputPath,
     ];
     if (Number(sampleDurationSec) > 0) args.push('-t', String(sampleDurationSec));
+    // `V` excludes attached pictures, which WebM cannot mux as video streams.
     args.push(
-        '-map', '0',
+        '-map', '0:V:0',
+        '-map', '0:a?',
+        '-map', '0:s?',
         '-c', 'copy',
         '-progress', 'pipe:1', '-nostats',
     );

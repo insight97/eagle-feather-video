@@ -1479,7 +1479,7 @@ test('rotation filters compose before resolution scaling and clear output orient
     assert.equal(args[args.indexOf('-metadata:s:v:0') + 1], 'rotate=0');
 });
 
-test('metadata rotation remux copies every stream and composes clockwise UI rotation', () => {
+test('metadata rotation remux selects compatible streams and composes clockwise UI rotation', () => {
     assert.equal(metadataRotationFor(0, 90), 270);
     assert.equal(metadataRotationFor(90, 90), 0);
     assert.equal(metadataRotationFor(270, 180), 90);
@@ -1498,8 +1498,12 @@ test('metadata rotation remux copies every stream and composes clockwise UI rota
         sampleDurationSec: 3,
     });
     assert.equal(args[args.indexOf('-display_rotation:v:0') + 1], '270');
+    assert.deepEqual(args.slice(args.indexOf('-map'), args.indexOf('-c')), [
+        '-map', '0:V:0',
+        '-map', '0:a?',
+        '-map', '0:s?',
+    ]);
     assert.equal(args[args.indexOf('-c') + 1], 'copy');
-    assert.equal(args[args.indexOf('-map') + 1], '0');
     assert.equal(args[args.indexOf('-ss') + 1], '4');
     assert.equal(args[args.indexOf('-t') + 1], '3');
     assert.equal(args[args.indexOf('-movflags') + 1], '+faststart');
