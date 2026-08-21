@@ -14,10 +14,12 @@ const { VideoProcessing, video2xResizeSettings } = require('../js/video-processi
 const { ProcessingResultLifecycle } = require('../js/processing-result-lifecycle');
 const {
     FFmpegClient,
+    buildVideoFilter,
     customLongEdgeScaleFilter,
     durationFromPacketCountData,
     parseMediaDuration,
     resolveSampleStart,
+    rotationVideoFilter,
     shouldApplyResolutionLimit,
 } = require('../js/ffmpeg-client');
 const {
@@ -234,6 +236,35 @@ test('VideoProcessing keeps AI resize and output validation behind its seam', as
     assert.deepEqual(deleted, ['/tmp/eagle-compress-video2x-native-clip-2.mp4']);
 });
 
+test('VideoProcessing checks AI size limits after quarter-turn rotation', async () => {
+    const checkedMeta = [];
+    const processing = new VideoProcessing({
+        ffmpeg: {
+            async probe() { return { width: 720, height: 1280, durationSec: 4, sizeBytes: 200 }; },
+        },
+        video2x: { async upscale() {} },
+        formatProfiles: { 'mp4-h264': { container: 'mp4' } },
+        shouldApplyResolutionLimit: (_settings, meta) => {
+            checkedMeta.push(meta);
+            return false;
+        },
+        validateVideo2XOutput: () => [],
+        createTempPath: (prefix, extension) => `/tmp/${prefix}.${extension}`,
+    });
+
+    await processing.process({
+        item: { id: 'rotated-clip', filePath: '/videos/input.mp4', size: 100 },
+        settings: {
+            processingMode: 'video2x', format: 'mp4-h264', upscaleFactor: 2,
+            rotation: 90, sizeMode: 'crf', audioMode: 'keep', customArgs: '',
+        },
+        sourceMeta: { width: 1280, height: 720, durationSec: 4, audioCodec: null },
+        signal: new AbortController().signal,
+    });
+
+    assert.deepEqual(checkedMeta[0], { width: 1440, height: 2560 });
+});
+
 test('VideoProcessing cleans an unfinished output when an adapter fails', async () => {
     const deleted = [];
     const processing = new VideoProcessing({
@@ -309,7 +340,7 @@ test('processing result lifecycle serializes one item save and owns saved output
     const item = {
         id: 'lifecycle-2', name: 'clip', tags: ['待壓縮'], folders: ['folder'], annotation: 'note',
     };
-    lifecycle.publish(processingResult(item, '/tmp/saved.mp4'));
+    lifecycle.publish(processingResult(item, '/tmp/saved.mp4', { rotation: 90 }));
 
     const firstSave = lifecycle.save(item.id, 'new');
     const secondSave = lifecycle.save(item.id, 'new');
@@ -320,6 +351,7 @@ test('processing result lifecycle serializes one item save and owns saved output
     const outcome = await firstSave;
     assert.equal(outcome.status, 'saved');
     assert.equal(lifecycle.getSaved(item.id).path, '/tmp/saved.mp4');
+    assert.equal(lifecycle.getSaved(item.id).rotation, 90);
     assert.deepEqual(added, [{
         filePath: '/tmp/saved.mp4',
         options: {
@@ -694,6 +726,7 @@ function loadPluginLogic({ tempFileUtils } = {}) {
         releasePreviewMediaSources,
         restorePreviewTime,
         seekPreviewTo,
+        setPreviewRotation,
         setPreviewTestState: (state) => {
             previewController.exitSampleMode();
             previewController.clearSample();
@@ -1139,7 +1172,7 @@ test('processing mode UI keeps AI engines and compression-only controls explicit
     const source = fs.readFileSync(path.join(__dirname, '..', 'js', 'plugin.js'), 'utf8');
     for (const id of [
         'video2x-settings-title', 'upscale-factor-field', 'ncnn-model-field', 'upscale-scale-field',
-        'compression-settings-title', 'resolution-field', 'size-mode-field',
+        'compression-settings-title', 'resolution-field', 'rotation-field', 'size-mode-field',
         'concurrency-field', 'audio-field', 'custom-args-field',
     ]) {
         assert.match(html, new RegExp(`id="${id}"`), id);
@@ -1151,6 +1184,8 @@ test('processing mode UI keeps AI engines and compression-only controls explicit
     assert.match(source, /getElementById\('resolution-original-option'\)\.textContent = aiMode \? '沒有上限' : '保持原始'/);
     assert.match(source, /getElementById\('video2x-settings-title'\)\.hidden = !aiMode/);
     assert.match(source, /getElementById\('compression-settings-title'\)\.hidden = aiMode/);
+    assert.match(source, /getElementById\('rotation-field'\)\.hidden = video2xMode/);
+    assert.match(source, /\['resolution-select', 'audio-select', 'format-select', 'rotation-select'\]/);
     assert.match(html, /id="install-ncnn"/);
     assert.match(html, /data-processing-mode="compress"[^>]*>壓縮</);
     assert.match(html, /data-processing-mode="video2x"[^>]*>Video2X 放大</);
@@ -1227,6 +1262,15 @@ test('Video2X output validation accepts matching dimensions, duration, size, and
         source: { width: 640, height: 360, durationSec: 60, audioCodec: 'aac' },
         output: { width: 1280, height: 720, durationSec: 60.2, sizeBytes: 1000, audioCodec: 'aac' },
         scale: 2,
+    }), []);
+});
+
+test('Video2X output validation swaps dimensions for quarter-turn rotation', () => {
+    assert.deepEqual(validateVideo2XOutput({
+        source: { width: 640, height: 360, durationSec: 60, audioCodec: null },
+        output: { width: 720, height: 1280, durationSec: 60, sizeBytes: 1000, audioCodec: null },
+        scale: 2,
+        rotation: 90,
     }), []);
 });
 
@@ -1331,10 +1375,36 @@ test('custom resolution caps the longest edge and preserves aspect ratio', () =>
     assert.equal(shouldApplyResolutionLimit({ resolution: '1080p' }, { width: 1920, height: 1080 }), false);
 });
 
+test('rotation filters compose before resolution scaling and clear output orientation metadata', () => {
+    assert.equal(rotationVideoFilter(0), null);
+    assert.equal(rotationVideoFilter(90), 'transpose=clock');
+    assert.equal(rotationVideoFilter('180'), 'hflip,vflip');
+    assert.equal(rotationVideoFilter(270), 'transpose=cclock');
+    assert.equal(buildVideoFilter({ rotation: 180, resolution: 'original' }), 'hflip,vflip');
+    assert.equal(
+        buildVideoFilter({ rotation: 90, resolution: '1080p' }),
+        'transpose=clock,scale=-2:trunc(min(1080\\,ih)/2)*2',
+    );
+
+    const args = new FFmpegClient().buildArgs({
+        format: 'mp4-h264',
+        hwAccel: 'none',
+        preset: 'medium',
+        sizeMode: 'crf',
+        crf: 23,
+        rotation: 270,
+        resolution: 'original',
+        audioMode: 'remove',
+    }, { inputPath: 'input.mp4', outputPath: 'output.mp4' });
+    assert.equal(args[args.indexOf('-vf') + 1], 'transpose=cclock');
+    assert.equal(args[args.indexOf('-metadata:s:v:0') + 1], 'rotate=0');
+});
+
 test('Video2X resize pass keeps its resolution cap and avoids hidden compression settings', () => {
     const settings = video2xResizeSettings({
         resolution: 'custom',
         customLongEdge: 2560,
+        rotation: 90,
         sizeMode: 'target-size',
         audioMode: 'remove',
         customArgs: '-tune grain',
@@ -1344,6 +1414,7 @@ test('Video2X resize pass keeps its resolution cap and avoids hidden compression
     assert.equal(settings.sizeMode, 'crf');
     assert.equal(settings.audioMode, 'keep');
     assert.equal(settings.customArgs, '');
+    assert.equal(settings.rotation, 90);
 });
 
 test('source preview samples are three-second lossless short-GOP clips with source audio', async () => {
@@ -1436,6 +1507,7 @@ test('compression samples encode and report the aligned frame start', async () =
                 preset: 'medium',
                 sizeMode: 'crf',
                 crf: 23,
+                rotation: 90,
                 resolution: 'original',
                 audioMode: 'remove',
             },
@@ -1445,6 +1517,8 @@ test('compression samples encode and report the aligned frame start', async () =
         });
         assert.equal(result.sampleStart, 4);
         assert.deepEqual(capturedArgs.filter((arg, index) => capturedArgs[index - 1] === '-ss'), ['2', '2']);
+        assert.equal(capturedArgs[capturedArgs.indexOf('-vf') + 1], 'transpose=clock');
+        assert.equal(capturedArgs[capturedArgs.indexOf('-metadata:s:v:0') + 1], 'rotate=0');
     } finally {
         if (result?.samplePath) fs.unlinkSync(result.samplePath);
     }
@@ -2349,6 +2423,66 @@ test('preview drift correction ignores subframe jitter and closes one-frame drif
         drift -= (previewDriftPlaybackRate(drift) - 1) / 60;
     }
     assert.ok(Math.abs(drift) < 1 / 60, `one-frame drift remained ${drift}s after one second`);
+});
+
+test('preview rotation applies to both original and result video pairs', () => {
+    const { setPreviewRotation, setPreviewTestState } = loadPluginLogic();
+    const primary = fakeVideo();
+    const buffer = fakeVideo();
+    const result = fakeVideo();
+    const resultBuffer = fakeVideo();
+    setPreviewTestState({ primary, buffer, result, resultBuffer });
+
+    setPreviewRotation(90);
+    for (const video of [primary, buffer, result, resultBuffer]) {
+        assert.equal(video.style.transform, 'translate(0px, 0px) rotate(90deg) scale(1)');
+    }
+});
+
+test('sample preview does not rotate an already rotated result a second time', () => {
+    const { setPreviewRotation, setPreviewTestState } = loadPluginLogic();
+    const primary = fakeVideo();
+    const buffer = fakeVideo();
+    const result = fakeVideo();
+    const resultBuffer = fakeVideo();
+    setPreviewTestState({
+        mode: 'sample',
+        sample: { path: '/tmp/sample.mp4', rotation: 90 },
+        resultAvailable: true,
+        primary,
+        buffer,
+        result,
+        resultBuffer,
+    });
+
+    setPreviewRotation(90);
+    assert.match(primary.style.transform, /rotate\(90deg\)/);
+    assert.match(result.style.transform, /rotate\(0deg\)/);
+    assert.match(resultBuffer.style.transform, /rotate\(0deg\)/);
+});
+
+test('preview fit accounts for quarter-turn dimensions on both comparison sides', () => {
+    const { setPreviewRotation, setPreviewTestState } = loadPluginLogic();
+    const pane = { clientWidth: 400, clientHeight: 300 };
+    const primary = fakeVideo({ videoWidth: 1920, videoHeight: 1080, parentElement: pane });
+    const buffer = fakeVideo();
+    const result = fakeVideo({ videoWidth: 1080, videoHeight: 1920, parentElement: pane });
+    const resultBuffer = fakeVideo();
+    setPreviewTestState({
+        mode: 'sample',
+        sample: { path: '/tmp/sample.mp4', rotation: 90 },
+        resultAvailable: true,
+        primary,
+        buffer,
+        result,
+        resultBuffer,
+    });
+
+    setPreviewRotation(90);
+    assert.equal(primary.style.width, '300px');
+    assert.equal(primary.style.height, '168.75px');
+    assert.equal(result.style.width, '168.75px');
+    assert.equal(result.style.height, '300px');
 });
 
 test('preview zoom preserves a dragged focal point and recenters at minimum', () => {

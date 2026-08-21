@@ -72,6 +72,33 @@ function customLongEdgeScaleFilter(longEdge) {
     return `scale=trunc(iw*${ratio}/2)*2:trunc(ih*${ratio}/2)*2`;
 }
 
+function rotationVideoFilter(rotation) {
+    switch (Number(rotation)) {
+    case 90: return 'transpose=clock';
+    case 180: return 'hflip,vflip';
+    case 270: return 'transpose=cclock';
+    default: return null;
+    }
+}
+
+function buildVideoFilter(settings) {
+    const filters = [];
+    const rotationFilter = rotationVideoFilter(settings.rotation);
+    if (rotationFilter) filters.push(rotationFilter);
+
+    const targetHeight = RESOLUTION_HEIGHT[settings.resolution];
+    if (settings.resolution === 'custom' && settings.customLongEdge) {
+        filters.push(customLongEdgeScaleFilter(settings.customLongEdge));
+    } else if (targetHeight) {
+        // Commas inside a filter's function args must be escaped (they'd
+        // otherwise be read as the next filter argument). min(H,ih) keeps
+        // the video from being upscaled; trunc(.../2)*2 guarantees an even
+        // height for common 4:2:0 encoders.
+        filters.push(`scale=-2:trunc(min(${targetHeight}\\,ih)/2)*2`);
+    }
+    return filters.join(',');
+}
+
 function shouldApplyResolutionLimit(settings, media) {
     const width = Number(media?.width);
     const height = Number(media?.height);
@@ -364,16 +391,8 @@ class FFmpegClient {
             if (presetMode === 'vp9') args.push('-b:v', '0');
         }
 
-        const targetHeight = RESOLUTION_HEIGHT[settings.resolution];
-        if (settings.resolution === 'custom' && settings.customLongEdge) {
-            args.push('-vf', customLongEdgeScaleFilter(settings.customLongEdge));
-        } else if (targetHeight) {
-            // Commas inside a filter's function args must be escaped (they'd
-            // otherwise be read as the next filter argument). min(H,ih) keeps
-            // the video from being upscaled; trunc(.../2)*2 guarantees an even
-            // height for common 4:2:0 encoders.
-            args.push('-vf', `scale=-2:trunc(min(${targetHeight}\\,ih)/2)*2`);
-        }
+        const videoFilter = buildVideoFilter(settings);
+        if (videoFilter) args.push('-vf', videoFilter);
 
         // ---- audio ----
         if (settings.audioMode === 'remove') {
@@ -394,6 +413,11 @@ class FFmpegClient {
         if (settings.customArgs && settings.customArgs.trim()) {
             args.push(...settings.customArgs.trim().split(/\s+/));
         }
+
+        // The input autorotation has already been applied to decoded pixels;
+        // clear the output display matrix so a player does not rotate the
+        // already-normalized output a second time.
+        if (pass !== 1) args.push('-metadata:s:v:0', 'rotate=0');
 
         // Moves the moov atom (the index of every sample) to the front of
         // the file instead of ffmpeg's default of writing it at the end.
@@ -798,15 +822,19 @@ function computeTargetVideoBitrateKbps(settings, durationSec, { container, sourc
 
 if (typeof module !== 'undefined') module.exports = {
     FFmpegClient,
+    buildVideoFilter,
     customLongEdgeScaleFilter,
     durationFromPacketCountData,
     parseMediaDuration,
     resolveSampleStart,
+    rotationVideoFilter,
     shouldApplyResolutionLimit,
 };
 if (typeof globalThis !== 'undefined') {
     globalThis.FFmpegClient = FFmpegClient;
     globalThis.FFMPEG_FORMAT_PROFILES = FORMAT_PROFILES;
+    globalThis.buildVideoFilter = buildVideoFilter;
+    globalThis.rotationVideoFilter = rotationVideoFilter;
     globalThis.shouldApplyResolutionLimit = shouldApplyResolutionLimit;
 }
 })();

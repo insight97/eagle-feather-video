@@ -102,9 +102,10 @@ class VideoProcessing {
         let outputRetained = false;
 
         try {
+            const swapsDimensions = [90, 270].includes(Number(settings.rotation));
             const nativeMeta = isAi ? {
-                width: sourceMeta.width * settings.upscaleFactor,
-                height: sourceMeta.height * settings.upscaleFactor,
+                width: (swapsDimensions ? sourceMeta.height : sourceMeta.width) * settings.upscaleFactor,
+                height: (swapsDimensions ? sourceMeta.width : sourceMeta.height) * settings.upscaleFactor,
             } : null;
             const resizeAiOutput = isAi && this.shouldApplyResolutionLimit(settings, nativeMeta);
             const resizeVideo2XOutput = isVideo2X && resizeAiOutput;
@@ -378,7 +379,7 @@ class VideoProcessing {
     }
 
     _validateAiOutput({ source, output, settings, scale }) {
-        const errors = this.validateVideo2XOutput({ source, output, scale });
+        const errors = this.validateVideo2XOutput({ source, output, scale, rotation: settings.rotation });
         if (this.shouldApplyResolutionLimit(settings, output)) errors.push('輸出尺寸仍超過所選上限');
         if (errors.length) throw new Error(`AI 放大輸出驗證失敗：${errors.join('；')}`);
     }

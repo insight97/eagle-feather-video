@@ -150,14 +150,15 @@ function estimateVideo2XOutputBytes({
     return Math.round(estimatedVideoBytes + estimatedAudioBytes);
 }
 
-function validateVideo2XOutput({ source, output, scale }) {
+function validateVideo2XOutput({ source, output, scale, rotation = 0 }) {
     const errors = [];
     if (!(output?.sizeBytes > 0)) errors.push('輸出檔案為空');
 
     const factor = Number(scale);
     if (source?.width > 0 && source?.height > 0 && factor > 0) {
-        const expectedWidth = source.width * factor;
-        const expectedHeight = source.height * factor;
+        const swapsDimensions = [90, 270].includes(Number(rotation));
+        const expectedWidth = (swapsDimensions ? source.height : source.width) * factor;
+        const expectedHeight = (swapsDimensions ? source.width : source.height) * factor;
         if (output?.width !== expectedWidth || output?.height !== expectedHeight) {
             errors.push(`解析度不符，預期 ${expectedWidth}×${expectedHeight}，實際 ${output?.width || '?'}×${output?.height || '?'}`);
         }

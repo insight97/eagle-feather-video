@@ -175,6 +175,17 @@
                     </select>
                 </div>
 
+                <div class="field" id="rotation-field">
+                    <label for="rotation-select">輸出旋轉</label>
+                    <select id="rotation-select" aria-describedby="rotation-hint">
+                        <option value="0">0°（保持原始方向）</option>
+                        <option value="90">順時針 90°</option>
+                        <option value="180">180°</option>
+                        <option value="270">順時針 270°</option>
+                    </select>
+                    <p class="hint option-description" id="rotation-hint" role="tooltip">預覽會同步旋轉原始影片與結果影片。</p>
+                </div>
+
                 <div class="field" id="hwaccel-field">
                     <span class="field-label" id="hwaccel-label" title="以 NVIDIA NVENC 進行最終影片編碼。">NVIDIA 編碼</span>
                     <label class="switch-control">

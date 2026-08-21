@@ -76,7 +76,7 @@ class ProcessingResultLifecycle {
 
         const operation = Promise.resolve().then(async () => {
             const {
-                item, path: outputPath, srcMeta, outMeta, tagRules, resultLabel, processingMode,
+                item, path: outputPath, srcMeta, outMeta, tagRules, resultLabel, processingMode, rotation,
             } = pending;
             const updatedTags = this.applyTagRules(item.tags, tagRules);
             let tagUpdateError = null;
@@ -117,7 +117,7 @@ class ProcessingResultLifecycle {
                 });
             }
 
-            const savedResult = { path: outputPath, srcMeta, outMeta, resultLabel, processingMode };
+            const savedResult = { path: outputPath, srcMeta, outMeta, resultLabel, processingMode, rotation };
             if (!this.state.resolvePending(itemId, pending, savedResult)) {
                 const currentResult = this.state.getResult(itemId);
                 if (currentResult?.path !== outputPath) await this._delete(outputPath);

@@ -56,6 +56,8 @@ let previewVideoOriginal = null;
 let previewVideoResult = null;
 let previewSeeking = false; // true while the user is dragging the shared seek bar, so timeupdate doesn't fight the drag
 let previewFramePriming = false;
+let previewRotation = 0;
+let previewOutputRotation = 0;
 const compressionScheduler = new CompressionScheduler({
     runJob: ({ item, settings }, signal) => processOneItem(item, settings, signal),
     onJobQueued: ({ item }) => setItemStatus(item.id, '排隊中...'),
@@ -726,6 +728,7 @@ function applyPreviewLayout(layout) {
     viewport.classList.toggle('layout-row', layout === 'row');
     document.getElementById('preview-layout-toggle').textContent = layout === 'row' ? '⬍ 上下比較' : '⬌ 左右比較';
     localStorage.setItem(STORAGE_KEY_PREVIEW_LAYOUT, layout);
+    applyPreviewZoom();
 }
 
 function togglePreviewLayout() {
@@ -733,15 +736,65 @@ function togglePreviewLayout() {
     applyPreviewLayout(isRow ? 'column' : 'row');
 }
 
-// ---- zoom / pan (one shared state, applied identically to both panes) ----
+// ---- zoom / pan (one shared state, applied to both panes) ----
 
 const PREVIEW_ZOOM_FACTOR = 1.35; // multiplicative step per wheel tick
 const PREVIEW_KEYBOARD_PAN_STEP = 120;
 
+function normalizePreviewRotation(rotation) {
+    const value = Number(rotation);
+    return [0, 90, 180, 270].includes(value) ? value : 0;
+}
+
+function setPreviewRotation(rotation) {
+    previewRotation = normalizePreviewRotation(rotation);
+    applyPreviewZoom();
+}
+
+function syncPreviewRotation() {
+    const rotationSelect = typeof document !== 'undefined'
+        ? document.getElementById('rotation-select')
+        : null;
+    const processingMode = typeof document !== 'undefined'
+        ? document.getElementById('processing-mode-select')?.value
+        : null;
+    setPreviewRotation(processingMode === 'video2x' ? 0 : rotationSelect?.value);
+}
+
+function previewVideoFitSize(video, rotation) {
+    const videoWidth = Number(video.videoWidth);
+    const videoHeight = Number(video.videoHeight);
+    const pane = video.parentElement;
+    const paneWidth = Number(pane?.clientWidth);
+    const paneHeight = Number(pane?.clientHeight);
+    if (!(videoWidth > 0) || !(videoHeight > 0) || !(paneWidth > 0) || !(paneHeight > 0)) return null;
+
+    const quarterTurn = [90, 270].includes(rotation);
+    const displayedWidth = quarterTurn ? videoHeight : videoWidth;
+    const displayedHeight = quarterTurn ? videoWidth : videoHeight;
+    const fitScale = Math.min(1, paneWidth / displayedWidth, paneHeight / displayedHeight);
+    return { width: videoWidth * fitScale, height: videoHeight * fitScale };
+}
+
 function applyPreviewZoom() {
     const { scale, tx, ty } = previewController.getZoom();
-    const transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
-    allPreviewVideos().forEach((video) => { video.style.transform = transform; });
+    const resultVideos = new Set(resultPreviewVideos());
+    const outputRotation = previewController.isSampleMode()
+        ? normalizePreviewRotation(previewController.getSample()?.rotation)
+        : previewOutputRotation;
+    allPreviewVideos().forEach((video) => {
+        // The result already contains the rotation encoded by FFmpeg. Apply
+        // only the delta needed to show it at the currently selected angle.
+        const rotation = resultVideos.has(video)
+            ? (previewRotation - outputRotation + 360) % 360
+            : previewRotation;
+        const fitSize = previewVideoFitSize(video, rotation);
+        video.style.width = fitSize ? `${fitSize.width}px` : '';
+        video.style.height = fitSize ? `${fitSize.height}px` : '';
+        video.style.maxWidth = fitSize ? 'none' : '';
+        video.style.maxHeight = fitSize ? 'none' : '';
+        video.style.transform = `translate(${tx}px, ${ty}px) rotate(${rotation}deg) scale(${scale})`;
+    });
 }
 
 function resetPreviewZoom() {
@@ -1233,6 +1286,7 @@ function renderActivePreview(resumeTime = null, preserveZoom = false) {
 
     const item = selectedItems.find((it) => it.id === activeItemId);
     if (!item) {
+        previewOutputRotation = 0;
         previewController.setDuration(0);
         document.getElementById('estimate-size-result').textContent = '';
         document.getElementById('estimate-size-result').classList.remove('larger');
@@ -1256,6 +1310,7 @@ function renderActivePreview(resumeTime = null, preserveZoom = false) {
 
     const pending = processingResults.getPending(item.id);
     const result = processingResults.getResult(item.id);
+    previewOutputRotation = normalizePreviewRotation(result?.rotation);
     const failedTagUpdate = !!processingResults.getFailedTagUpdate(item.id);
     const requestedItemId = item.id;
 
@@ -1291,6 +1346,7 @@ function renderActivePreview(resumeTime = null, preserveZoom = false) {
     };
     primaryPair.original.onloadedmetadata = () => {
         if (activeItemId !== requestedItemId) return;
+        applyPreviewZoom();
         if (!restorePreviewTime(primaryPair.original, resumeTime)) {
             primeFirstPreviewFrame(primaryPair.original);
         }
@@ -1320,6 +1376,7 @@ function renderActivePreview(resumeTime = null, preserveZoom = false) {
         previewVideoResult.hidden = false;
         previewVideoResult.onloadedmetadata = () => {
             if (activeItemId !== requestedItemId) return;
+            applyPreviewZoom();
             restorePreviewTime(previewVideoResult, resumeTime);
         };
         previewVideoResult.src = fileUrlFor(result.path);
@@ -1331,6 +1388,7 @@ function renderActivePreview(resumeTime = null, preserveZoom = false) {
         previewVideoResult.removeAttribute('src');
         metaResult.textContent = '';
     }
+    applyPreviewZoom();
     bufferPair.result.removeAttribute('src');
     bufferPair.result.load();
 
@@ -1365,6 +1423,7 @@ function setupResizer(resizerEl, panelEl, { min, max, invert, storageKey }) {
             const delta = event.clientX - startX;
             const width = clamp(startWidth + (invert ? -delta : delta), min, max);
             panelEl.style.flex = `0 0 ${width}px`;
+            applyPreviewZoom();
         },
         onEnd: () => {
             resizerEl.classList.remove('active');
@@ -1527,9 +1586,9 @@ function setupKeyboardShortcuts() {
 
 // ---- save / discard ----
 
-function showPreview(item, outputPath, { srcMeta, outMeta, tagRules, resultLabel, processingMode }) {
+function showPreview(item, outputPath, { srcMeta, outMeta, tagRules, resultLabel, processingMode, rotation }) {
     processingResults.publish({
-        item, path: outputPath, srcMeta, outMeta, tagRules, resultLabel, processingMode,
+        item, path: outputPath, srcMeta, outMeta, tagRules, resultLabel, processingMode, rotation,
     });
 
     getItemRow(item.id)?.classList.add('ready');
@@ -1644,6 +1703,7 @@ const SETTINGS_FIELDS = [
     ['ncnnModel', 'ncnn-model-select'],
     ['upscaleFactor', 'upscale-factor-select'],
     ['format', 'format-select'],
+    ['rotation', 'rotation-select'],
     ['crf', 'crf-range'],
     ['resolution', 'resolution-select'],
     ['audioMode', 'audio-select'],
@@ -1667,6 +1727,7 @@ function readSettingsSnapshot() {
     settings.audioBitrateKbps = settings.audioBitrateKbps || 128;
     if (settings.processingMode === 'video2x' && !FEATURES.video2xUpscale) settings.processingMode = 'compress';
     if (settings.processingMode === 'realesrgan-ncnn' && !FEATURES.realEsrganNcnnUpscale) settings.processingMode = 'compress';
+    if (settings.processingMode === 'video2x') settings.rotation = '0';
     settings.concurrency = clamp(Math.round(settings.concurrency || 1), 1, 8);
     settings.sizeMode = document.querySelector('input[name="size-mode"]:checked').value;
     settings.hwAccel = document.getElementById('hwaccel-checkbox').checked ? 'nvenc' : 'none';
@@ -1752,6 +1813,8 @@ function updateConditionalFieldVisibility() {
     if (ncnnMode) updateNcnnScaleOptions();
     document.getElementById('video2x-settings-title').hidden = !aiMode;
     document.getElementById('compression-settings-title').hidden = aiMode;
+    document.getElementById('rotation-field').hidden = video2xMode;
+    syncPreviewRotation();
     document.getElementById('video2x-status').hidden = !video2xMode;
     document.getElementById('ncnn-status').hidden = !ncnnMode;
     const installNcnnButton = document.getElementById('install-ncnn');
@@ -1964,6 +2027,7 @@ async function estimateActiveItemSize() {
             duration: result.sampleDurationSec,
             hasAudio: result.hasAudio ?? (settings.audioMode !== 'remove' && !!srcMeta.audioCodec),
             sourceExt: item.ext,
+            rotation: settings.rotation,
             meta: sampleMeta,
         });
 
@@ -2016,6 +2080,7 @@ async function processOneItem(item, settings, signal) {
             tagRules: settings.tagRules,
             resultLabel: aiMode ? 'AI 放大後' : '壓縮後',
             processingMode: result.processingMode,
+            rotation: settings.rotation,
         });
         log(`${aiMode ? 'AI 放大' : '壓縮'}完成，等待確認存檔: ${item.name}`);
     } catch (err) {
@@ -2166,7 +2231,7 @@ function setupCompressionEvents() {
     document.getElementById('video2x-model-select').addEventListener('change', updateVideo2XScaleOptions);
     document.getElementById('ncnn-model-select').addEventListener('change', updateNcnnScaleOptions);
     document.querySelectorAll('input[name="size-mode"]').forEach((el) => el.addEventListener('change', updateConditionalFieldVisibility));
-    ['resolution-select', 'audio-select', 'format-select'].forEach((id) => {
+    ['resolution-select', 'audio-select', 'format-select', 'rotation-select'].forEach((id) => {
         document.getElementById(id).addEventListener('change', updateConditionalFieldVisibility);
     });
 }
@@ -2292,6 +2357,7 @@ eagle.onPluginCreate(async (plugin) => {
 
     const previewViewport = document.getElementById('preview-viewport');
     previewViewport.addEventListener('wheel', handlePreviewWheel, { passive: false });
+    window.addEventListener('resize', applyPreviewZoom);
     setupPreviewDrag(previewViewport);
 
     setupResizer(document.querySelector('.resizer[data-resizer="left"]'), document.getElementById('left-panel'), {
