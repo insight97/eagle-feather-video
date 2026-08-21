@@ -36,9 +36,9 @@ let ncnnReady = false;
 let ncnnCapabilities = null;
 let ncnnInstalling = false;
 let activeNcnnInstallPromise = null;
-// Compression and AI upscaling typically want different completion tags
-// (e.g. "已壓縮" vs "已放大"), so the remove/add-tag inputs are kept per
-// processing mode instead of one value shared across all three.
+// Processing modes typically want different completion tags (e.g. "已壓縮"
+// vs "已放大"), so the remove/add-tag inputs are kept per mode instead of
+// one value shared across all modes.
 let tagFieldsByMode = {};
 let activeProcessingMode = 'compress';
 let selectedItems = [];
@@ -83,6 +83,10 @@ function clamp(value, min, max) {
 
 function isAiProcessingMode(mode) {
     return mode === 'video2x' || mode === 'realesrgan-ncnn';
+}
+
+function isMetadataRotationMode(mode) {
+    return mode === 'rotate-metadata';
 }
 
 function trackTempCleanup(promise) {
@@ -1187,13 +1191,15 @@ function discardCurrentSample() {
 
 function updateSampleButtonState() {
     const button = document.getElementById('estimate-size-button');
-    const aiMode = isAiProcessingMode(document.getElementById('processing-mode-select')?.value);
+    const processingMode = document.getElementById('processing-mode-select')?.value;
+    const aiMode = isAiProcessingMode(processingMode);
+    const metadataMode = isMetadataRotationMode(processingMode);
     if (currentEstimateAbortController) {
-        button.textContent = aiMode ? '取消 AI 測試' : '取消測試壓縮';
+        button.textContent = aiMode ? '取消 AI 測試' : metadataMode ? '取消旋轉測試' : '取消測試壓縮';
     } else {
         button.textContent = previewController.isSampleMode()
             ? '結束測試比對'
-            : aiMode ? '測試 AI 放大' : '測試壓縮';
+            : aiMode ? '測試 AI 放大' : metadataMode ? '測試旋轉' : '測試壓縮';
     }
     button.disabled = false;
 }
@@ -1806,13 +1812,14 @@ function updateConditionalFieldVisibility() {
         && document.getElementById('processing-mode-select').value === 'video2x';
     const ncnnMode = FEATURES.realEsrganNcnnUpscale
         && document.getElementById('processing-mode-select').value === 'realesrgan-ncnn';
+    const metadataMode = isMetadataRotationMode(document.getElementById('processing-mode-select').value);
     const aiMode = video2xMode || ncnnMode;
     document.getElementById('upscale-factor-field').hidden = !video2xMode;
     document.getElementById('ncnn-model-field').hidden = !ncnnMode;
     document.getElementById('upscale-scale-field').hidden = !aiMode;
     if (ncnnMode) updateNcnnScaleOptions();
     document.getElementById('video2x-settings-title').hidden = !aiMode;
-    document.getElementById('compression-settings-title').hidden = aiMode;
+    document.getElementById('compression-settings-title').hidden = aiMode || metadataMode;
     document.getElementById('rotation-field').hidden = video2xMode;
     syncPreviewRotation();
     document.getElementById('video2x-status').hidden = !video2xMode;
@@ -1821,41 +1828,50 @@ function updateConditionalFieldVisibility() {
     installNcnnButton.hidden = !ncnnMode || ncnnReady || !ncnnClient?.executablePath;
     installNcnnButton.disabled = ncnnInstalling;
     const sizeMode = document.querySelector('input[name="size-mode"]:checked').value;
-    document.getElementById('target-size-field').hidden = aiMode || sizeMode !== 'target-size';
+    document.getElementById('target-size-field').hidden = aiMode || metadataMode || sizeMode !== 'target-size';
 
     const resolution = document.getElementById('resolution-select').value;
-    document.getElementById('resolution-field').hidden = false;
+    document.getElementById('resolution-field').hidden = metadataMode;
     document.getElementById('custom-resolution-field').hidden = resolution !== 'custom';
     document.getElementById('resolution-label').textContent = aiMode ? '輸出大小上限' : '解析度上限';
     document.getElementById('resolution-original-option').textContent = aiMode ? '沒有上限' : '保持原始';
     document.getElementById('resolution-hint').textContent = aiMode
         ? 'AI 會先依模型倍率放大；若結果超過此上限，再等比例縮小。'
-        : '';
+        : metadataMode ? '只修改旋轉 metadata，保留原始影格尺寸。'
+            : '';
 
     const audioMode = document.getElementById('audio-select').value;
-    document.getElementById('audio-field').hidden = aiMode;
-    document.getElementById('audio-bitrate-field').hidden = aiMode || audioMode !== 'bitrate';
-    document.getElementById('size-mode-field').hidden = aiMode;
-    document.getElementById('concurrency-field').hidden = aiMode;
-    document.getElementById('custom-args-field').hidden = aiMode;
+    document.getElementById('audio-field').hidden = aiMode || metadataMode;
+    document.getElementById('audio-bitrate-field').hidden = aiMode || metadataMode || audioMode !== 'bitrate';
+    document.getElementById('size-mode-field').hidden = aiMode || metadataMode;
+    document.getElementById('concurrency-field').hidden = aiMode || metadataMode;
+    document.getElementById('custom-args-field').hidden = aiMode || metadataMode;
 
     // NVENC doesn't encode VP9 -- hide the option rather than let it silently
     // no-op (buildArgs() already ignores it defensively for this format too).
     const format = document.getElementById('format-select').value;
-    document.getElementById('hwaccel-field').hidden = format === 'webm-vp9';
-    document.getElementById('quality-field').hidden = !aiMode && sizeMode === 'target-size';
+    document.getElementById('format-field').hidden = metadataMode;
+    document.getElementById('hwaccel-field').hidden = metadataMode || format === 'webm-vp9';
+    document.getElementById('quality-field').hidden = metadataMode || (!aiMode && sizeMode === 'target-size');
     document.getElementById('quality-label').textContent = '輸出畫質';
     document.getElementById('hwaccel-label').textContent = 'NVIDIA 編碼';
     document.getElementById('sample-test-hint').textContent = aiMode
         ? '從目前播放位置擷取 3 秒片段進行 AI 放大；可查看進度並隨時取消。'
-        : '從目前播放位置擷取 3 秒片段，測試壓縮畫質並預估輸出大小。結果可能因影片內容而有差異。';
+        : metadataMode
+            ? '從目前播放位置建立 3 秒串流複製片段，確認旋轉 metadata 的預覽效果。'
+            : '從目前播放位置擷取 3 秒片段，測試壓縮畫質並預估輸出大小。結果可能因影片內容而有差異。';
 
-    document.getElementById('resolution-select').disabled = false;
-    document.querySelectorAll('input[name="size-mode"]').forEach((el) => { el.disabled = aiMode; });
-    document.getElementById('audio-select').disabled = aiMode;
-    document.getElementById('concurrency-input').disabled = aiMode;
-    document.getElementById('start-button').textContent = aiMode ? 'AI 放大全部' : '壓縮全部';
-    document.getElementById('start-selected-button').textContent = aiMode ? 'AI 放大選取影片' : '壓縮選取影片';
+    document.getElementById('rotation-hint').textContent = metadataMode
+        ? '只修改旋轉 metadata，不重新編碼影片或音訊；輸出保留原始容器與 codec。'
+        : '預覽會同步旋轉原始影片與結果影片。';
+
+    document.getElementById('format-select').disabled = metadataMode;
+    document.getElementById('resolution-select').disabled = metadataMode;
+    document.querySelectorAll('input[name="size-mode"]').forEach((el) => { el.disabled = aiMode || metadataMode; });
+    document.getElementById('audio-select').disabled = aiMode || metadataMode;
+    document.getElementById('concurrency-input').disabled = aiMode || metadataMode;
+    document.getElementById('start-button').textContent = aiMode ? 'AI 放大全部' : metadataMode ? '旋轉全部' : '壓縮全部';
+    document.getElementById('start-selected-button').textContent = aiMode ? 'AI 放大選取影片' : metadataMode ? '旋轉選取影片' : '壓縮選取影片';
     document.getElementById('estimate-size-button').hidden = false;
     updateCrfValueLabel();
     updateSampleButtonState();
@@ -1889,6 +1905,7 @@ function setBatchRunningUI(running) {
 // check before touching ffmpeg, just report the failure differently (log
 // panel vs. the estimate result line).
 function validateSettingsOrGetError(settings) {
+    if (isMetadataRotationMode(settings.processingMode)) return null;
     if (settings.resolution === 'custom'
         && (!Number.isInteger(settings.customLongEdge) || settings.customLongEdge < 2 || settings.customLongEdge % 2 !== 0)) {
         return '自訂長邊必須是至少 2 的偶數整數';
@@ -1929,6 +1946,7 @@ function startBatch(items, scopeLabel) {
     persistSettings();
 
     const wasRunning = compressionScheduler.active;
+    const metadataMode = isMetadataRotationMode(settings.processingMode);
     const jobs = itemsToCompress.map((item) => ({
         item,
         settings: { ...settings },
@@ -1940,16 +1958,17 @@ function startBatch(items, scopeLabel) {
         ? `已加入壓縮佇列：${itemsToCompress.length} 支影片（等待 ${compressionScheduler.pendingCount + jobs.length} 支）`
         : isAiProcessingMode(settings.processingMode)
             ? `開始 AI 放大${scopeLabel}：${itemsToCompress.length} 支影片`
+            : metadataMode
+                ? `開始 metadata 旋轉${scopeLabel}：${itemsToCompress.length} 支影片`
             : concurrency > 1
                 ? `開始壓縮${scopeLabel}：${itemsToCompress.length} 支影片（同時處理 ${concurrency} 支）`
                 : `開始壓縮${scopeLabel}：${itemsToCompress.length} 支影片`);
     compressionScheduler.enqueue(jobs, { concurrency });
 }
 
-// Estimates output size for whichever item is currently active in the
-// preview, by actually encoding a short sample clip with the current
-// settings and extrapolating -- see FFmpegClient.estimateOutputSize() for
-// why this can't be done as a plain calculation for CRF mode.
+// Tests the currently active item using the selected processing mode. Encoded
+// modes estimate full output size from a short sample; metadata rotation only
+// creates a stream-copy sample because there is no encoded size to estimate.
 async function estimateActiveItemSize() {
     const resultEl = document.getElementById('estimate-size-result');
     const item = selectedItems.find((it) => it.id === activeItemId);
@@ -1971,8 +1990,11 @@ async function estimateActiveItemSize() {
 
     const video2xMode = settings.processingMode === 'video2x';
     const ncnnMode = settings.processingMode === 'realesrgan-ncnn';
+    const metadataMode = isMetadataRotationMode(settings.processingMode);
     const aiMode = video2xMode || ncnnMode;
-    setEstimateResult(item.id, aiMode ? '擷取 3 秒片段並進行 AI 放大...' : '取樣預估中...（擷取片段試壓）');
+    setEstimateResult(item.id, aiMode
+        ? '擷取 3 秒片段並進行 AI 放大...'
+        : metadataMode ? '建立旋轉 metadata 測試片段...' : '取樣預估中...（擷取片段試壓）');
     currentEstimateAbortController = new AbortController();
     updateSampleButtonState();
     updateStartButtonState();
@@ -1986,11 +2008,14 @@ async function estimateActiveItemSize() {
             inputPath: item.filePath,
             settings,
             sourceMeta: srcMeta,
+            sourceExtension: item.ext,
             sampleStart: sampleStartSelection.time,
             sampleStartIsFrameTime: sampleStartSelection.isFrameTime,
             signal: currentEstimateAbortController.signal,
             onProgress: aiMode
                 ? (progress) => setEstimateResult(item.id, video2xProgressText('AI 測試放大中', progress))
+                : metadataMode
+                    ? (progress) => setEstimateResult(item.id, `建立旋轉測試片段 ${progress.percent.toFixed(0)}%`)
                 : undefined,
             onResizeProgress: video2xMode
                 ? (progress) => setEstimateResult(item.id, `調整測試輸出大小中 ${progress.percent.toFixed(0)}%`)
@@ -2031,11 +2056,15 @@ async function estimateActiveItemSize() {
             meta: sampleMeta,
         });
 
-        const originalBytes = item.size;
-        const sizeChange = calculateSizeChange(originalBytes, result.estimatedBytes);
-        setEstimateResult(item.id, sizeChange
-            ? `預估輸出：約 ${formatBytes(result.estimatedBytes)}（${sizeChange.isLarger ? '增加' : '省下'} ${sizeChange.percent.toFixed(1)}%）`
-            : `預估輸出：約 ${formatBytes(result.estimatedBytes)}`);
+        if (result.metadataOnly) {
+            setEstimateResult(item.id, '測試完成：只修改旋轉 metadata，未重新編碼');
+        } else {
+            const originalBytes = item.size;
+            const sizeChange = calculateSizeChange(originalBytes, result.estimatedBytes);
+            setEstimateResult(item.id, sizeChange
+                ? `預估輸出：約 ${formatBytes(result.estimatedBytes)}（${sizeChange.isLarger ? '增加' : '省下'} ${sizeChange.percent.toFixed(1)}%）`
+                : `預估輸出：約 ${formatBytes(result.estimatedBytes)}`);
+        }
 
         enterSamplePreview();
     } catch (err) {
@@ -2059,30 +2088,33 @@ async function processOneItem(item, settings, signal) {
 
     try {
         const aiMode = isAiProcessingMode(settings.processingMode);
-        log(`${aiMode ? '開始 AI 放大' : '開始壓縮'}: ${item.name}`);
+        const metadataMode = isMetadataRotationMode(settings.processingMode);
+        const operationLabel = aiMode ? 'AI 放大' : metadataMode ? 'metadata 旋轉' : '壓縮';
+        log(`開始 ${operationLabel}: ${item.name}`);
         setItemStatus(item.id, '分析中...');
         const srcMeta = await probeOriginal(item);
-        setItemStatus(item.id, aiMode ? 'AI 放大中...' : '壓縮中 0%');
+        setItemStatus(item.id, aiMode ? 'AI 放大中...' : metadataMode ? '旋轉 metadata 中 0%' : '壓縮中 0%');
 
         const result = await videoProcessing.process({
             item,
             settings,
             sourceMeta: srcMeta,
+            sourceExtension: item.ext,
             signal,
             onProgress: (progress) => setItemStatus(item.id, aiMode
                 ? video2xProgressText('AI 放大中', progress)
-                : `壓縮中 ${progress.percent.toFixed(0)}%`),
+                : `${metadataMode ? '旋轉 metadata' : '壓縮'}中 ${progress.percent.toFixed(0)}%`),
             onResizeProgress: (progress) => setItemStatus(item.id, `調整輸出大小中 ${progress.percent.toFixed(0)}%`),
         });
         showPreview(item, result.path, {
             srcMeta: result.srcMeta,
             outMeta: result.outMeta,
             tagRules: settings.tagRules,
-            resultLabel: aiMode ? 'AI 放大後' : '壓縮後',
+            resultLabel: aiMode ? 'AI 放大後' : metadataMode ? '旋轉後' : '壓縮後',
             processingMode: result.processingMode,
             rotation: settings.rotation,
         });
-        log(`${aiMode ? 'AI 放大' : '壓縮'}完成，等待確認存檔: ${item.name}`);
+        log(`${operationLabel}完成，等待確認存檔: ${item.name}`);
     } catch (err) {
         if (err.cancelled) {
             setItemStatus(item.id, '已取消，可調整參數後重新壓縮', 'error');
@@ -2284,7 +2316,6 @@ eagle.onPluginCreate(async (plugin) => {
     ]);
     activatePreviewPair(previewController.pairAt(0));
     allPreviewVideos().forEach(trackPresentedVideoFrames);
-    document.getElementById('video2x-feature').hidden = !FEATURES.video2xUpscale && !FEATURES.realEsrganNcnnUpscale;
     document.querySelector('[data-processing-mode="video2x"]').hidden = !FEATURES.video2xUpscale;
     document.querySelector('[data-processing-mode="realesrgan-ncnn"]').hidden = !FEATURES.realEsrganNcnnUpscale;
     restorePanelWidths();

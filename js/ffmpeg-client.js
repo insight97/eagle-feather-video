@@ -81,6 +81,52 @@ function rotationVideoFilter(rotation) {
     }
 }
 
+function normalizeDisplayRotation(rotation) {
+    const value = Number(rotation);
+    if (!Number.isFinite(value)) return 0;
+    return ((Math.round(value) % 360) + 360) % 360;
+}
+
+// FFmpeg display_rotation uses counter-clockwise degrees, while the UI's
+// rotation setting is clockwise degrees added to the source's displayed view.
+function metadataRotationFor(sourceDisplayRotation, clockwiseRotation) {
+    return normalizeDisplayRotation(Number(sourceDisplayRotation) - Number(clockwiseRotation));
+}
+
+function isMp4LikeExtension(extension) {
+    return new Set(['mp4', 'm4v', 'mov', '3gp', '3g2']).has(
+        String(extension || '').replace(/^\./, '').toLowerCase(),
+    );
+}
+
+function buildMetadataRotationArgs({
+    inputPath,
+    outputPath,
+    rotation = 0,
+    sourceDisplayRotation = 0,
+    outputExtension,
+    sampleStart,
+    sampleDurationSec,
+}) {
+    const outputRotation = metadataRotationFor(sourceDisplayRotation, rotation);
+    const args = [
+        '-y',
+        '-noautorotate',
+        '-display_rotation:v:0', String(outputRotation),
+        ...(Number(sampleStart) > 0 ? ['-ss', String(sampleStart)] : []),
+        '-i', inputPath,
+    ];
+    if (Number(sampleDurationSec) > 0) args.push('-t', String(sampleDurationSec));
+    args.push(
+        '-map', '0',
+        '-c', 'copy',
+        '-progress', 'pipe:1', '-nostats',
+    );
+    if (isMp4LikeExtension(outputExtension)) args.push('-movflags', '+faststart');
+    args.push(outputPath);
+    return args;
+}
+
 function buildVideoFilter(settings) {
     const filters = [];
     const rotationFilter = rotationVideoFilter(settings.rotation);
@@ -112,6 +158,13 @@ function shouldApplyResolutionLimit(settings, media) {
 
 function parseFfprobeStream(streams, type) {
     return streams.find((s) => s.codec_type === type) || null;
+}
+
+function parseDisplayRotation(stream) {
+    const displayMatrix = (stream?.side_data_list || []).find((sideData) =>
+        sideData?.side_data_type === 'Display Matrix' || sideData?.rotation != null);
+    const value = displayMatrix?.rotation ?? stream?.tags?.rotate;
+    return Number.isFinite(Number(value)) ? normalizeDisplayRotation(value) : 0;
 }
 
 function parseDurationTag(value) {
@@ -314,6 +367,7 @@ class FFmpegClient {
             height: videoStream ? parseInt(videoStream.height, 10) : null,
             frameRate: parseFrameRate(videoStream?.avg_frame_rate) || parseFrameRate(videoStream?.r_frame_rate) || null,
             videoCodec: videoStream?.codec_name || null,
+            displayRotation: parseDisplayRotation(videoStream),
             audioCodec: audioStream?.codec_name || null,
             audioBitrateKbps: audioBitRate > 0 ? Math.round(audioBitRate / 1000) : null,
             sizeBytes: parseInt(format.size || '0', 10) || null,
@@ -473,6 +527,29 @@ class FFmpegClient {
         }
     }
 
+    // Remuxes the original streams and changes only the display orientation.
+    // No video or audio decoder/encoder is involved, so the compressed
+    // bitstreams remain untouched.
+    async rotateMetadata({
+        inputPath,
+        outputPath,
+        rotation,
+        sourceDisplayRotation,
+        outputExtension,
+        durationSec,
+        onProgress,
+        signal,
+    }) {
+        const { ffmpeg } = await this.getPaths();
+        await this._spawnFfmpeg(ffmpeg, buildMetadataRotationArgs({
+            inputPath,
+            outputPath,
+            rotation,
+            sourceDisplayRotation,
+            outputExtension,
+        }), { durationSec, onProgress, signal });
+    }
+
     // Produces a short, visually lossless and broadly decodable source clip
     // for external processors such as Video2X. Audio is intentionally omitted:
     // sample comparison keeps playing the original video's audio, avoiding an
@@ -562,6 +639,48 @@ class FFmpegClient {
             '-progress', 'pipe:1', '-nostats',
             samplePath,
         ];
+        try {
+            await this._spawnFfmpeg(ffmpeg, args, { durationSec: sampleDurationSec, signal });
+            return { samplePath, sampleStart: resolvedStart, sampleDurationSec };
+        } catch (err) {
+            await deleteFfmpegTempFile(samplePath);
+            throw err;
+        }
+    }
+
+    // Creates a short stream-copy sample for the metadata-only rotation mode.
+    // Input-side seeking is intentional: decoded frame-accurate trimming would
+    // require re-encoding, which this mode explicitly avoids.
+    async createMetadataRotationPreview({
+        inputPath,
+        durationSec,
+        sampleStart,
+        frameRate,
+        sourceDisplayRotation,
+        rotation,
+        outputExtension,
+        sampleStartIsFrameTime = false,
+        signal,
+    }) {
+        if (!durationSec || durationSec <= 0) throw new Error('無法取得影片時長，無法建立旋轉測試片段');
+        const { ffmpeg } = await this.getPaths();
+        const path = require('path');
+        const os = require('os');
+        const sampleDurationSec = Math.min(SAMPLE_DURATION_SEC, durationSec);
+        const resolvedStart = resolveSampleStart({
+            sampleStart, durationSec, sampleDurationSec, frameRate, sampleStartIsFrameTime,
+        });
+        const extension = String(outputExtension || 'mp4').replace(/^\./, '').toLowerCase();
+        const samplePath = path.join(os.tmpdir(), `eagle-compress-metadata-rotation-${Date.now()}-${Math.random().toString(36).slice(2)}.${extension}`);
+        const args = buildMetadataRotationArgs({
+            inputPath,
+            outputPath: samplePath,
+            rotation,
+            sourceDisplayRotation,
+            outputExtension: extension,
+            sampleStart: resolvedStart,
+            sampleDurationSec,
+        });
         try {
             await this._spawnFfmpeg(ffmpeg, args, { durationSec: sampleDurationSec, signal });
             return { samplePath, sampleStart: resolvedStart, sampleDurationSec };
@@ -822,10 +941,14 @@ function computeTargetVideoBitrateKbps(settings, durationSec, { container, sourc
 
 if (typeof module !== 'undefined') module.exports = {
     FFmpegClient,
+    buildMetadataRotationArgs,
     buildVideoFilter,
     customLongEdgeScaleFilter,
     durationFromPacketCountData,
     parseMediaDuration,
+    metadataRotationFor,
+    normalizeDisplayRotation,
+    parseDisplayRotation,
     resolveSampleStart,
     rotationVideoFilter,
     shouldApplyResolutionLimit,
@@ -833,6 +956,8 @@ if (typeof module !== 'undefined') module.exports = {
 if (typeof globalThis !== 'undefined') {
     globalThis.FFmpegClient = FFmpegClient;
     globalThis.FFMPEG_FORMAT_PROFILES = FORMAT_PROFILES;
+    globalThis.metadataRotationFor = metadataRotationFor;
+    globalThis.normalizeDisplayRotation = normalizeDisplayRotation;
     globalThis.buildVideoFilter = buildVideoFilter;
     globalThis.rotationVideoFilter = rotationVideoFilter;
     globalThis.shouldApplyResolutionLimit = shouldApplyResolutionLimit;

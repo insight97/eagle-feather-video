@@ -14,10 +14,14 @@ const { VideoProcessing, video2xResizeSettings } = require('../js/video-processi
 const { ProcessingResultLifecycle } = require('../js/processing-result-lifecycle');
 const {
     FFmpegClient,
+    buildMetadataRotationArgs,
     buildVideoFilter,
     customLongEdgeScaleFilter,
     durationFromPacketCountData,
     parseMediaDuration,
+    metadataRotationFor,
+    normalizeDisplayRotation,
+    parseDisplayRotation,
     resolveSampleStart,
     rotationVideoFilter,
     shouldApplyResolutionLimit,
@@ -159,6 +163,34 @@ test('VideoProcessing returns a completed compression run without taking result 
     assert.deepEqual(deleted, []);
 });
 
+test('VideoProcessing metadata rotation remux keeps the source container and validates the written orientation', async () => {
+    const calls = [];
+    const processing = new VideoProcessing({
+        ffmpeg: {
+            async rotateMetadata(options) { calls.push({ type: 'rotateMetadata', options }); },
+            async probe() {
+                return { width: 1920, height: 1080, displayRotation: 270, durationSec: 4, sizeBytes: 210 };
+            },
+        },
+        tempFiles: { deleteFile: () => {} },
+        createTempPath: (prefix, extension) => `/tmp/${prefix}.${extension}`,
+    });
+
+    const result = await processing.process({
+        item: { id: 'metadata-clip', filePath: '/videos/input.mp4', ext: 'MP4', size: 200 },
+        settings: { processingMode: 'rotate-metadata', rotation: 90 },
+        sourceMeta: { width: 1920, height: 1080, displayRotation: 0, durationSec: 4 },
+        signal: new AbortController().signal,
+    });
+
+    assert.equal(result.path, '/tmp/eagle-compress-metadata-clip.mp4');
+    assert.equal(result.processingMode, 'rotate-metadata');
+    assert.equal(calls[0].type, 'rotateMetadata');
+    assert.equal(calls[0].options.outputExtension, 'mp4');
+    assert.equal(calls[0].options.rotation, 90);
+    assert.equal(calls[0].options.sourceDisplayRotation, 0);
+});
+
 test('VideoProcessing keeps sample estimation behind the same processing seam', async () => {
     let captured;
     let previewCaptured;
@@ -197,6 +229,50 @@ test('VideoProcessing keeps sample estimation behind the same processing seam', 
     assert.equal(captured.frameRate, 30);
     assert.equal(result.sampleStart, 6);
     assert.equal(result.sampleDurationSec, 3);
+});
+
+test('VideoProcessing metadata rotation samples skip compression estimation and retain the source preview', async () => {
+    const calls = [];
+    const processing = new VideoProcessing({
+        ffmpeg: {
+            async createMetadataRotationPreview(options) {
+                calls.push({ type: 'metadataSample', options });
+                const samplePath = calls.length === 1
+                    ? '/tmp/metadata-sample.mp4'
+                    : '/tmp/metadata-source.mp4';
+                return { samplePath, sampleStart: 6, sampleDurationSec: 3 };
+            },
+            async estimateOutputSize() {
+                throw new Error('metadata mode must not estimate an encoded size');
+            },
+        },
+    });
+
+    const result = await processing.estimate({
+        inputPath: '/videos/input.mp4',
+        sourceExtension: 'mp4',
+        settings: { processingMode: 'rotate-metadata', rotation: 90 },
+        sourceMeta: {
+            durationSec: 20, frameRate: 30, displayRotation: 0,
+            audioCodec: 'aac', audioBitrateKbps: 128, sizeBytes: 500,
+        },
+        sampleStart: 6,
+        sampleStartIsFrameTime: true,
+        signal: new AbortController().signal,
+    });
+
+    assert.equal(result.metadataOnly, true);
+    assert.equal(result.estimatedBytes, 500);
+    assert.equal(result.samplePath, '/tmp/metadata-sample.mp4');
+    assert.equal(result.sourcePreviewPath, '/tmp/metadata-source.mp4');
+    assert.equal(result.hasAudio, true);
+    assert.equal(calls[0].type, 'metadataSample');
+    assert.equal(calls[0].options.sourceDisplayRotation, 0);
+    assert.equal(calls[0].options.rotation, 90);
+    assert.equal(calls[0].options.outputExtension, 'mp4');
+    assert.equal(calls[1].type, 'metadataSample');
+    assert.equal(calls[1].options.rotation, 0);
+    assert.equal(calls[1].options.sampleStart, 6);
 });
 
 test('VideoProcessing keeps AI resize and output validation behind its seam', async () => {
@@ -1172,7 +1248,7 @@ test('processing mode UI keeps AI engines and compression-only controls explicit
     const source = fs.readFileSync(path.join(__dirname, '..', 'js', 'plugin.js'), 'utf8');
     for (const id of [
         'video2x-settings-title', 'upscale-factor-field', 'ncnn-model-field', 'upscale-scale-field',
-        'compression-settings-title', 'resolution-field', 'rotation-field', 'size-mode-field',
+        'compression-settings-title', 'format-field', 'resolution-field', 'rotation-field', 'size-mode-field',
         'concurrency-field', 'audio-field', 'custom-args-field',
     ]) {
         assert.match(html, new RegExp(`id="${id}"`), id);
@@ -1180,16 +1256,19 @@ test('processing mode UI keeps AI engines and compression-only controls explicit
     for (const id of ['size-mode-field', 'concurrency-field', 'audio-field', 'custom-args-field']) {
         assert.match(source, new RegExp(`getElementById\\('${id}'\\)\\.hidden = aiMode`), id);
     }
-    assert.match(source, /getElementById\('resolution-field'\)\.hidden = false/);
+    assert.match(source, /getElementById\('resolution-field'\)\.hidden = metadataMode/);
     assert.match(source, /getElementById\('resolution-original-option'\)\.textContent = aiMode \? '沒有上限' : '保持原始'/);
     assert.match(source, /getElementById\('video2x-settings-title'\)\.hidden = !aiMode/);
     assert.match(source, /getElementById\('compression-settings-title'\)\.hidden = aiMode/);
     assert.match(source, /getElementById\('rotation-field'\)\.hidden = video2xMode/);
+    assert.match(source, /getElementById\('format-field'\)\.hidden = metadataMode/);
     assert.match(source, /\['resolution-select', 'audio-select', 'format-select', 'rotation-select'\]/);
     assert.match(html, /id="install-ncnn"/);
     assert.match(html, /data-processing-mode="compress"[^>]*>壓縮</);
+    assert.match(html, /data-processing-mode="rotate-metadata"[^>]*title="只修改影片旋轉 metadata，不重新編碼影片或音訊。"[^>]*>只旋轉</);
     assert.match(html, /data-processing-mode="video2x"[^>]*>Video2X 放大</);
     assert.match(html, /data-processing-mode="realesrgan-ncnn"[^>]*>NCNN 放大</);
+    assert.match(source, /只修改旋轉 metadata，不重新編碼影片或音訊/);
     assert.match(source, /getElementById\('install-ncnn'\)\.addEventListener\('click', \(\) =>/);
 });
 
@@ -1400,6 +1479,34 @@ test('rotation filters compose before resolution scaling and clear output orient
     assert.equal(args[args.indexOf('-metadata:s:v:0') + 1], 'rotate=0');
 });
 
+test('metadata rotation remux copies every stream and composes clockwise UI rotation', () => {
+    assert.equal(metadataRotationFor(0, 90), 270);
+    assert.equal(metadataRotationFor(90, 90), 0);
+    assert.equal(metadataRotationFor(270, 180), 90);
+    assert.equal(normalizeDisplayRotation(-90), 270);
+    assert.equal(parseDisplayRotation({
+        side_data_list: [{ side_data_type: 'Display Matrix', rotation: -90 }],
+    }), 270);
+
+    const args = buildMetadataRotationArgs({
+        inputPath: 'input.mp4',
+        outputPath: 'output.mp4',
+        rotation: 90,
+        sourceDisplayRotation: 0,
+        outputExtension: 'mp4',
+        sampleStart: 4,
+        sampleDurationSec: 3,
+    });
+    assert.equal(args[args.indexOf('-display_rotation:v:0') + 1], '270');
+    assert.equal(args[args.indexOf('-c') + 1], 'copy');
+    assert.equal(args[args.indexOf('-map') + 1], '0');
+    assert.equal(args[args.indexOf('-ss') + 1], '4');
+    assert.equal(args[args.indexOf('-t') + 1], '3');
+    assert.equal(args[args.indexOf('-movflags') + 1], '+faststart');
+    assert.equal(args.includes('-vf'), false);
+    assert.equal(args.includes('-metadata:s:v:0'), false);
+});
+
 test('Video2X resize pass keeps its resolution cap and avoids hidden compression settings', () => {
     const settings = video2xResizeSettings({
         resolution: 'custom',
@@ -1436,6 +1543,38 @@ test('source preview samples are three-second lossless short-GOP clips with sour
     assert.equal(result.sampleStart, 8);
     assert.equal(result.sampleDurationSec, 3);
     assert.match(result.samplePath, /eagle-compress-source-preview-.+\.mp4$/);
+});
+
+test('metadata rotation samples use stream copy and preserve the source extension', async () => {
+    const client = new FFmpegClient();
+    let capturedArgs;
+    let result;
+    client.getPaths = async () => ({ ffmpeg: 'ffmpeg' });
+    client._spawnFfmpeg = async (_binary, args) => {
+        capturedArgs = args;
+        fs.writeFileSync(args.at(-1), 'sample');
+    };
+
+    try {
+        result = await client.createMetadataRotationPreview({
+            inputPath: 'input.webm',
+            durationSec: 10,
+            sampleStart: 4,
+            frameRate: 30,
+            sourceDisplayRotation: 0,
+            rotation: 90,
+            outputExtension: 'webm',
+        });
+        assert.equal(capturedArgs[capturedArgs.indexOf('-display_rotation:v:0') + 1], '270');
+        assert.equal(capturedArgs[capturedArgs.indexOf('-c') + 1], 'copy');
+        assert.equal(capturedArgs.includes('-vf'), false);
+        assert.equal(capturedArgs.includes('-movflags'), false);
+        assert.equal(result.sampleStart, 4);
+        assert.equal(result.sampleDurationSec, 3);
+        assert.match(result.samplePath, /eagle-compress-metadata-rotation-.+\.webm$/);
+    } finally {
+        if (result?.samplePath) fs.unlinkSync(result.samplePath);
+    }
 });
 
 test('Video2X source samples preserve an exact Chromium frame timestamp', async () => {

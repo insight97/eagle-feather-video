@@ -14,6 +14,14 @@ class VideoProcessing {
         estimateVideo2XOutputBytes = globalThis.estimateVideo2XOutputBytes || (() => {
             throw new Error('VideoProcessing requires estimateVideo2XOutputBytes');
         }),
+        metadataRotationFor = globalThis.metadataRotationFor || ((sourceRotation, requestedRotation) => {
+            const value = Number(sourceRotation) - Number(requestedRotation);
+            return Number.isFinite(value) ? ((Math.round(value) % 360) + 360) % 360 : 0;
+        }),
+        normalizeDisplayRotation = globalThis.normalizeDisplayRotation || ((rotation) => {
+            const value = Number(rotation);
+            return Number.isFinite(value) ? ((Math.round(value) % 360) + 360) % 360 : 0;
+        }),
         createTempPath = null,
         readFileSize = null,
     } = {}) {
@@ -28,6 +36,8 @@ class VideoProcessing {
         this.shouldApplyResolutionLimit = shouldApplyResolutionLimit;
         this.validateVideo2XOutput = validateVideo2XOutput;
         this.estimateVideo2XOutputBytes = estimateVideo2XOutputBytes;
+        this.metadataRotationFor = metadataRotationFor;
+        this.normalizeDisplayRotation = normalizeDisplayRotation;
         this.deleteTempFile = tempFiles.deleteFile || tempFiles.delete || this._deleteWithFs.bind(this);
         this.createTempPath = createTempPath || ((prefix, extension) => this.path.join(
             this.os.tmpdir(),
@@ -45,6 +55,7 @@ class VideoProcessing {
         signal,
         onProgress,
         onResizeProgress,
+        sourceExtension,
     }) {
         if (settings.processingMode === 'video2x') {
             return this._estimateVideo2X({
@@ -55,6 +66,12 @@ class VideoProcessing {
         if (settings.processingMode === 'realesrgan-ncnn') {
             return this._estimateNcnn({
                 inputPath, settings, sourceMeta, sampleStart, sampleStartIsFrameTime, signal, onProgress,
+            });
+        }
+        if (settings.processingMode === 'rotate-metadata') {
+            return this._estimateMetadataRotation({
+                inputPath, settings, sourceMeta, sourceExtension,
+                sampleStart, sampleStartIsFrameTime, signal,
             });
         }
         const sourcePreview = await this._createSourcePreview({
@@ -89,15 +106,19 @@ class VideoProcessing {
         }
     }
 
-    async process({ item, settings, sourceMeta, signal, onProgress, onResizeProgress }) {
-        const profile = this.formatProfiles[settings.format];
-        if (!profile) throw new Error(`Unknown format: ${settings.format}`);
+    async process({ item, settings, sourceMeta, signal, onProgress, onResizeProgress, sourceExtension }) {
+        const isMetadataRotation = settings.processingMode === 'rotate-metadata';
+        const profile = isMetadataRotation ? null : this.formatProfiles[settings.format];
+        if (!isMetadataRotation && !profile) throw new Error(`Unknown format: ${settings.format}`);
         if (signal?.aborted) throw this._cancelledError();
 
         const isVideo2X = settings.processingMode === 'video2x';
         const isNcnn = settings.processingMode === 'realesrgan-ncnn';
         const isAi = isVideo2X || isNcnn;
-        const outputPath = this.createTempPath(`eagle-compress-${item.id}`, profile.container);
+        const outputExtension = isMetadataRotation
+            ? this._sourceExtension(sourceExtension || item.ext, item.filePath)
+            : profile.container;
+        const outputPath = this.createTempPath(`eagle-compress-${item.id}`, outputExtension);
         let nativePath = null;
         let outputRetained = false;
 
@@ -124,7 +145,14 @@ class VideoProcessing {
                 onProgress,
             };
 
-            if (isVideo2X) {
+            if (isMetadataRotation) {
+                await this.ffmpeg.rotateMetadata({
+                    ...processOptions,
+                    rotation: settings.rotation,
+                    sourceDisplayRotation: sourceMeta.displayRotation,
+                    outputExtension,
+                });
+            } else if (isVideo2X) {
                 if (!this.video2x) throw new Error('Video2X adapter is unavailable');
                 await this.video2x.upscale(processOptions);
                 if (resizeVideo2XOutput) {
@@ -146,6 +174,13 @@ class VideoProcessing {
             }
 
             const outputMeta = await this.ffmpeg.probe(outputPath);
+            if (isMetadataRotation) {
+                const expectedRotation = this.metadataRotationFor(sourceMeta.displayRotation, settings.rotation);
+                const actualRotation = this.normalizeDisplayRotation(outputMeta.displayRotation);
+                if (actualRotation !== expectedRotation) {
+                    throw new Error('目前影片格式不支援旋轉 metadata，無法在不重新編碼下輸出');
+                }
+            }
             if (isAi) this._validateAiOutput({
                 source: sourceMeta,
                 output: outputMeta,
@@ -247,6 +282,59 @@ class VideoProcessing {
             if (nativePath !== samplePath) await this._delete(nativePath);
             if (!completed) {
                 await this._delete(samplePath);
+                await this._delete(sourcePreview?.samplePath);
+            }
+        }
+    }
+
+    async _estimateMetadataRotation({
+        inputPath,
+        settings,
+        sourceMeta,
+        sourceExtension,
+        sampleStart,
+        sampleStartIsFrameTime,
+        signal,
+    }) {
+        const extension = this._sourceExtension(sourceExtension, inputPath);
+        const sourceSample = await this.ffmpeg.createMetadataRotationPreview({
+            inputPath,
+            durationSec: sourceMeta.durationSec,
+            frameRate: sourceMeta.frameRate,
+            sampleStart,
+            sampleStartIsFrameTime,
+            sourceDisplayRotation: sourceMeta.displayRotation,
+            rotation: settings.rotation,
+            outputExtension: extension,
+            signal,
+        });
+        let sourcePreview = null;
+        let completed = false;
+        try {
+            sourcePreview = await this.ffmpeg.createMetadataRotationPreview({
+                inputPath,
+                durationSec: sourceMeta.durationSec,
+                frameRate: sourceMeta.frameRate,
+                sampleStart: sourceSample.sampleStart,
+                sampleStartIsFrameTime: true,
+                sourceDisplayRotation: sourceMeta.displayRotation,
+                rotation: 0,
+                outputExtension: extension,
+                signal,
+            });
+            completed = true;
+            return {
+                estimatedBytes: sourceMeta.sizeBytes,
+                samplePath: sourceSample.samplePath,
+                sourcePreviewPath: sourcePreview.samplePath,
+                sampleStart: sourceSample.sampleStart,
+                sampleDurationSec: sourceSample.sampleDurationSec,
+                hasAudio: !!sourceMeta.audioCodec,
+                metadataOnly: true,
+            };
+        } finally {
+            if (!completed) {
+                await this._delete(sourceSample.samplePath);
                 await this._delete(sourcePreview?.samplePath);
             }
         }
@@ -388,6 +476,11 @@ class VideoProcessing {
         const profile = this.formatProfiles[settings.format];
         if (!profile) throw new Error(`Unknown format: ${settings.format}`);
         return profile;
+    }
+
+    _sourceExtension(extension, inputPath) {
+        const candidate = String(extension || this.path.extname(inputPath || '')).replace(/^\./, '').trim();
+        return candidate ? candidate.toLowerCase() : 'mp4';
     }
 
     async _delete(filePath) {
