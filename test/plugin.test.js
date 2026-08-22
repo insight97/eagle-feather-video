@@ -790,6 +790,7 @@ function loadPluginLogic({ tempFileUtils } = {}) {
         handlePreviewSeekInput,
         handlePreviewWheel,
         handleKeyboardShortcut,
+        itemSizeChangeLabel,
         isVideoItem,
         loopFullPreview,
         loopSamplePreview,
@@ -1063,6 +1064,19 @@ test('size change reports savings, growth, equality, and invalid input', () => {
     assert.equal(calculateSizeChange(0, 1000), null);
 });
 
+test('item size change labels show colored growth or savings', () => {
+    const { itemSizeChangeLabel } = loadPluginLogic();
+    const larger = itemSizeChangeLabel(1000, 1250);
+    assert.equal(larger.text, '+25.0%');
+    assert.equal(larger.className, 'larger');
+    assert.equal(larger.title, '增加 25.0%');
+    const smaller = itemSizeChangeLabel(1000, 750);
+    assert.equal(smaller.text, '−25.0%');
+    assert.equal(smaller.className, 'smaller');
+    assert.equal(smaller.title, '減少 25.0%');
+    assert.equal(itemSizeChangeLabel(1000, 1000), null);
+});
+
 test('byte formatting uses stable binary units', () => {
     assert.equal(formatBytes(512), '512 B');
     assert.equal(formatBytes(1536), '1.5 KB');
@@ -1270,6 +1284,18 @@ test('processing mode UI keeps AI engines and compression-only controls explicit
     assert.match(html, /data-processing-mode="realesrgan-ncnn"[^>]*>NCNN 放大</);
     assert.match(source, /只修改旋轉 metadata，不重新編碼影片或音訊/);
     assert.match(source, /getElementById\('install-ncnn'\)\.addEventListener\('click', \(\) =>/);
+});
+
+test('completed item rows show size change beside the concise save prompt', () => {
+    const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+    const css = fs.readFileSync(path.join(__dirname, '..', 'css', 'style.css'), 'utf8');
+    const source = fs.readFileSync(path.join(__dirname, '..', 'js', 'plugin.js'), 'utf8');
+    assert.match(html, /id="item-list"/);
+    assert.match(source, /className = 'item-size-change'/);
+    assert.match(source, /setItemSizeChange\(item\.id, srcMeta\?\.sizeBytes \?\? item\.size, outMeta\?\.sizeBytes\)/);
+    assert.match(source, /setItemStatus\(item\.id, '請選擇存檔', 'preview'\)/);
+    assert.match(css, /\.item-size-change\.larger\s*\{\s*color: #ef5350;/);
+    assert.match(css, /\.item-size-change\.smaller\s*\{\s*color: #81c784;/);
 });
 
 test('Video2X progress parser accepts terminal progress output', () => {

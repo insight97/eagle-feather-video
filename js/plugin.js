@@ -60,7 +60,10 @@ let previewRotation = 0;
 let previewOutputRotation = 0;
 const compressionScheduler = new CompressionScheduler({
     runJob: ({ item, settings }, signal) => processOneItem(item, settings, signal),
-    onJobQueued: ({ item }) => setItemStatus(item.id, '排隊中...'),
+    onJobQueued: ({ item }) => {
+        setItemSizeChange(item.id);
+        setItemStatus(item.id, '排隊中...');
+    },
     onJobCancelled: ({ item }) => setItemStatus(item.id, '已取消，可調整參數後重新壓縮', 'error'),
     onStateChange: () => updateStartButtonState(),
     onSessionStart: () => {
@@ -333,8 +336,36 @@ function setFfmpegStatus(ok, message) {
 function setItemStatus(itemId, text, kind) {
     const row = getItemRow(itemId)?.querySelector('.item-status');
     if (!row) return;
-    row.textContent = text;
+    const statusText = row.querySelector('.item-status-text') || row;
+    statusText.textContent = text;
     row.className = `item-status ${kind || ''}`.trim();
+}
+
+function itemSizeChangeLabel(before, after) {
+    const originalSize = Number(before);
+    const outputSize = Number(after);
+    const sizeChange = calculateSizeChange(originalSize, outputSize);
+    if (!sizeChange || sizeChange.difference === 0) return null;
+    return {
+        text: `${sizeChange.isLarger ? '+' : '−'}${sizeChange.percent.toFixed(1)}%`,
+        className: sizeChange.isLarger ? 'larger' : 'smaller',
+        title: `${sizeChange.isLarger ? '增加' : '減少'} ${sizeChange.percent.toFixed(1)}%`,
+    };
+}
+
+function setItemSizeChange(itemId, before, after) {
+    const badge = getItemRow(itemId)?.querySelector('.item-size-change');
+    if (!badge) return;
+    const label = itemSizeChangeLabel(before, after);
+    badge.hidden = !label;
+    badge.classList.remove('larger', 'smaller');
+    badge.textContent = label?.text || '';
+    if (label) {
+        badge.classList.add(label.className);
+        badge.title = label.title;
+    } else {
+        badge.removeAttribute('title');
+    }
 }
 
 function video2xProgressText(prefix, { percent, fps, remaining, phase }) {
@@ -594,7 +625,13 @@ function buildItemRow(item) {
     name.textContent = `${item.name}.${item.ext}`;
     const status = document.createElement('div');
     status.className = 'item-status';
-    status.textContent = '等待中';
+    const sizeChange = document.createElement('span');
+    sizeChange.className = 'item-size-change';
+    sizeChange.hidden = true;
+    const statusText = document.createElement('span');
+    statusText.className = 'item-status-text';
+    statusText.textContent = '等待中';
+    status.append(sizeChange, statusText);
     info.append(name, status);
     li.append(thumbnail, info);
     return li;
@@ -1599,7 +1636,8 @@ function showPreview(item, outputPath, { srcMeta, outMeta, tagRules, resultLabel
 
     getItemRow(item.id)?.classList.add('ready');
 
-    setItemStatus(item.id, '預覽完成，請選擇存檔方式', 'preview');
+    setItemSizeChange(item.id, srcMeta?.sizeBytes ?? item.size, outMeta?.sizeBytes);
+    setItemStatus(item.id, '請選擇存檔', 'preview');
     updateBatchActionsVisibility();
 
     // A full encode may finish while the user is comparing a sample in a

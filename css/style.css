@@ -685,8 +685,27 @@ html, body {
 }
 
 .item-status {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    gap: 6px;
     font-size: 11px;
     color: #999;
+}
+
+.item-size-change {
+    flex: 0 0 auto;
+    font-variant-numeric: tabular-nums;
+}
+
+.item-size-change.larger { color: #ef5350; }
+.item-size-change.smaller { color: #81c784; }
+
+.item-status-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .item-status.error { color: #e57373; }
