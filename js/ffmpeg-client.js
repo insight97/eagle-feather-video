@@ -190,6 +190,18 @@ function parseFrameRate(value) {
     return rate > 0 ? rate : 0;
 }
 
+function h264CodecString(profile, level) {
+    const profilePrefix = {
+        Baseline: '4200',
+        'Constrained Baseline': '42e0',
+        Main: '4d00',
+        High: '6400',
+    }[profile];
+    const numericLevel = Number(level);
+    if (!profilePrefix || !Number.isInteger(numericLevel) || numericLevel <= 0 || numericLevel > 255) return null;
+    return `avc1.${profilePrefix}${numericLevel.toString(16).padStart(2, '0')}`;
+}
+
 function durationFromPacketCountData(data) {
     const stream = data?.streams?.[0];
     if (!stream) return 0;
@@ -370,6 +382,8 @@ class FFmpegClient {
             height: videoStream ? parseInt(videoStream.height, 10) : null,
             frameRate: parseFrameRate(videoStream?.avg_frame_rate) || parseFrameRate(videoStream?.r_frame_rate) || null,
             videoCodec: videoStream?.codec_name || null,
+            videoProfile: videoStream?.profile || null,
+            videoLevel: Number(videoStream?.level) || null,
             displayRotation: parseDisplayRotation(videoStream),
             audioCodec: audioStream?.codec_name || null,
             audioBitrateKbps: audioBitRate > 0 ? Math.round(audioBitRate / 1000) : null,
@@ -948,6 +962,7 @@ if (typeof module !== 'undefined') module.exports = {
     buildVideoFilter,
     customLongEdgeScaleFilter,
     durationFromPacketCountData,
+    h264CodecString,
     parseMediaDuration,
     metadataRotationFor,
     normalizeDisplayRotation,
@@ -959,6 +974,7 @@ if (typeof module !== 'undefined') module.exports = {
 if (typeof globalThis !== 'undefined') {
     globalThis.FFmpegClient = FFmpegClient;
     globalThis.FFMPEG_FORMAT_PROFILES = FORMAT_PROFILES;
+    globalThis.h264CodecString = h264CodecString;
     globalThis.metadataRotationFor = metadataRotationFor;
     globalThis.normalizeDisplayRotation = normalizeDisplayRotation;
     globalThis.buildVideoFilter = buildVideoFilter;

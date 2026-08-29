@@ -18,6 +18,7 @@ const {
     buildVideoFilter,
     customLongEdgeScaleFilter,
     durationFromPacketCountData,
+    h264CodecString,
     parseMediaDuration,
     metadataRotationFor,
     normalizeDisplayRotation,
@@ -475,6 +476,41 @@ test('processing result lifecycle exposes partial tag failure and retries it', a
     assert.deepEqual(deleted, ['/tmp/replaced.mp4']);
 });
 
+test('processing result lifecycle updates tags after a reconciled large-file replacement', async () => {
+    const item = {
+        id: 'lifecycle-large',
+        name: 'large-clip',
+        filePath: '/library/large-clip.mp4',
+        tags: ['待壓縮'],
+        replaceFile: () => new Promise(() => {}),
+    };
+    let tagAttempts = 0;
+    const saveService = new EagleSaveService({ item: {} }, {
+        timeoutMs: 5,
+        reconcileAttempts: 1,
+        reconcileDelayMs: 0,
+        tagRetryAttempts: 3,
+        tagRetryDelayMs: 0,
+        statFile: async () => ({ size: 750 }),
+    });
+    item.save = async () => {
+        tagAttempts++;
+        assert.deepEqual(item.tags, ['已壓縮']);
+        return tagAttempts === 3;
+    };
+    const lifecycle = new ProcessingResultLifecycle({
+        saveAdapter: saveService,
+    });
+    lifecycle.publish(processingResult(item, '/tmp/large-replaced.mp4'));
+
+    const outcome = await lifecycle.save(item.id, 'replace');
+
+    assert.equal(outcome.status, 'saved');
+    assert.equal(tagAttempts, 3);
+    assert.equal(lifecycle.getFailedTagUpdate(item.id), null);
+    assert.deepEqual(item.tags, ['已壓縮']);
+});
+
 test('processing result lifecycle does not let a late save delete a newer same-path result', async () => {
     const deleted = [];
     const gate = deferred();
@@ -737,21 +773,32 @@ test('preview animation frame host methods retain their window receiver', () => 
     assert.doesNotMatch(source, /cancelFrame:\s*cancelAnimationFrame/);
 });
 
-function loadPluginLogic({ tempFileUtils } = {}) {
+function loadPluginLogic({
+    tempFileUtils,
+    document: documentMock,
+    window: windowMock,
+    mediaSourceClass,
+    urlApi,
+    compressionSchedulerClass = CompressionScheduler,
+    processingResultLifecycleClass = ProcessingResultLifecycle,
+} = {}) {
     const context = {
         AbortController,
         EventTarget,
         EagleSaveService: class {},
-        CompressionScheduler,
+        CompressionScheduler: compressionSchedulerClass,
         PreviewController,
         VideoProcessing,
-        ProcessingResultLifecycle,
+        ProcessingResultLifecycle: processingResultLifecycleClass,
         FFmpegClient: class {},
         Video2XClient: class {},
         FEATURES: { video2xUpscale: false },
         ItemStateStore: class {},
+        MediaSource: mediaSourceClass,
+        URL: urlApi,
         require,
         clearTimeout,
+        document: documentMock,
         console,
         eagle: {
             item: {},
@@ -760,10 +807,12 @@ function loadPluginLogic({ tempFileUtils } = {}) {
             onPluginBeforeExit() {},
         },
         setTimeout,
+        window: windowMock,
         TempFileUtils: tempFileUtils || { cleanupOrphanedTempFiles, deleteFileWithRetry },
         applyTagRules,
         calculateSizeChange,
         formatBytes,
+        h264CodecString,
         parseTagList,
         shouldApplyResolutionLimit,
         tagsEqual,
@@ -791,7 +840,13 @@ function loadPluginLogic({ tempFileUtils } = {}) {
         handlePreviewWheel,
         handleKeyboardShortcut,
         itemSizeChangeLabel,
+        isMpegTransportStreamItem,
         isVideoItem,
+        mpegTsMimeType,
+        setupMarqueeSelect,
+        toggleBulkSelection,
+        setBulkSelectionForTest: (ids) => { selectedForBulk = new Set(ids); },
+        getBulkSelectionForTest: () => Array.from(selectedForBulk),
         loopFullPreview,
         loopSamplePreview,
         metaLine,
@@ -804,6 +859,8 @@ function loadPluginLogic({ tempFileUtils } = {}) {
         restorePreviewTime,
         seekPreviewTo,
         setPreviewRotation,
+        startMpegTsPreview,
+        stopMpegTsPreview,
         setPreviewTestState: (state) => {
             previewController.exitSampleMode();
             previewController.clearSample();
@@ -1298,6 +1355,74 @@ test('completed item rows show size change beside the concise save prompt', () =
     assert.match(css, /\.item-size-change\.smaller\s*\{\s*color: #81c784;/);
 });
 
+test('initial video selection is the anchor for ctrl multi-selection', () => {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'js', 'plugin.js'), 'utf8');
+    assert.match(source, /if \(!activeItemId\) selectSingle\(newItems\[0\]\.id\);/);
+    assert.match(source, /else if \(event\.ctrlKey \|\| event\.metaKey\) \{\s*toggleBulkSelection\(itemId\);/);
+});
+
+test('marquee selection does not clear the existing selection on a ctrl row click', () => {
+    const listeners = new Map();
+    const makeEventTarget = () => ({
+        addEventListener(type, listener) {
+            const callbacks = listeners.get(type) || [];
+            callbacks.push(listener);
+            listeners.set(type, callbacks);
+        },
+        dispatch(type, event) {
+            for (const listener of listeners.get(type) || []) listener(event);
+        },
+    });
+    const panel = makeEventTarget();
+    const browserWindow = makeEventTarget();
+    const elements = new Map();
+    const makeElement = () => ({
+        disabled: false,
+        hidden: false,
+        textContent: '',
+        focus() {},
+    });
+    for (const id of [
+        'item-list', 'batch-actions', 'pending-count', 'selected-count', 'batch-new',
+        'batch-replace', 'batch-discard', 'select-all-button', 'start-selected-button',
+        'start-button', 'cancel-selected-button', 'cancel-button',
+    ]) elements.set(id, makeElement());
+    const documentMock = { getElementById: (id) => elements.get(id) || makeElement() };
+    class TestScheduler {
+        cancelling = false;
+        active = false;
+        isQueued() { return false; }
+        isRunningAndActive() { return false; }
+    }
+    class TestResults {
+        pendingCount() { return 0; }
+        hasPending() { return false; }
+        hasActiveOperation() { return false; }
+    }
+    const { setupMarqueeSelect, toggleBulkSelection, setBulkSelectionForTest, getBulkSelectionForTest } = loadPluginLogic({
+        document: documentMock,
+        window: browserWindow,
+        compressionSchedulerClass: TestScheduler,
+        processingResultLifecycleClass: TestResults,
+    });
+    const marquee = { hidden: true, style: {} };
+    const row = { closest: (selector) => selector.includes('li') ? row : null };
+    setBulkSelectionForTest(['first']);
+    setupMarqueeSelect(panel, marquee);
+
+    panel.dispatch('mousedown', {
+        button: 0,
+        clientX: 10,
+        clientY: 10,
+        target: row,
+        preventDefault() {},
+    });
+    browserWindow.dispatch('mouseup', { target: row });
+    toggleBulkSelection('second');
+
+    assert.deepEqual(Array.from(getBulkSelectionForTest()), ['first', 'second']);
+});
+
 test('Video2X progress parser accepts terminal progress output', () => {
     assert.equal(parseVideo2XProgress('Processing 17.5% 12/68'), 17.5);
     assert.equal(parseVideo2XProgress('\r\u001b[Kframe=12/240 (5.00%); fps=2.40'), 5);
@@ -1455,6 +1580,125 @@ test('media duration can be calculated from a fallback packet count', () => {
         streams: [{ nb_read_packets: '150', avg_frame_rate: '25/1' }],
     }), 6);
     assert.equal(durationFromPacketCountData({ streams: [] }), 0);
+});
+
+test('MPEG transport stream MIME uses the probed H.264 profile and level', () => {
+    assert.equal(h264CodecString('High', 13), 'avc1.64000d');
+    assert.equal(h264CodecString('Main', 31), 'avc1.4d001f');
+    assert.equal(h264CodecString('Constrained Baseline', 30), 'avc1.42e01e');
+    assert.equal(h264CodecString('High 10', 40), null);
+});
+
+test('MPEG transport stream preview streams original bytes through MediaSource', () => {
+    const { isMpegTransportStreamItem, mpegTsMimeType } = loadPluginLogic();
+    assert.equal(isMpegTransportStreamItem({ ext: 'ts' }), true);
+    assert.equal(isMpegTransportStreamItem({ filePath: '/videos/input.MTS' }), true);
+    assert.equal(isMpegTransportStreamItem({ ext: 'm2ts' }), true);
+    assert.equal(isMpegTransportStreamItem({ ext: 'mp4' }), false);
+    assert.equal(mpegTsMimeType({
+        videoCodec: 'h264',
+        videoProfile: 'High',
+        videoLevel: 40,
+        audioCodec: 'aac',
+    }), 'video/mp2t; codecs="avc1.640028, mp4a.40.2"');
+    assert.equal(mpegTsMimeType({
+        videoCodec: 'hevc',
+        videoProfile: 'Main',
+        videoLevel: 40,
+        audioCodec: 'aac',
+    }), null);
+    assert.equal(mpegTsMimeType({
+        videoCodec: 'h264',
+        videoProfile: 'High',
+        videoLevel: 40,
+        audioCodec: 'ac3',
+    }), null);
+
+    const source = fs.readFileSync(path.join(__dirname, '..', 'js', 'plugin.js'), 'utf8');
+    assert.match(source, /isMpegTransportStreamItem\(item\)/);
+    assert.match(source, /MediaSource\.isTypeSupported\(mimeType\)/);
+    assert.match(source, /createReadStream\(item\.filePath/);
+    assert.doesNotMatch(source, /createBrowserPreview/);
+});
+
+test('MPEG transport stream reader appends original bytes and stops cleanly', async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eagle-ts-preview-'));
+    const sourcePath = path.join(tempDir, 'source.ts');
+    fs.writeFileSync(sourcePath, Buffer.from([0x47, 0x40, 0x00, 0x10]));
+
+    class FakeSourceBuffer extends EventTarget {
+        updating = false;
+        appended = [];
+        buffered = { length: 0, end: () => 0 };
+
+        appendBuffer(buffer) {
+            this.appended.push(Buffer.from(buffer));
+            this.updating = true;
+            setImmediate(() => {
+                this.updating = false;
+                this.dispatchEvent(new Event('updateend'));
+            });
+        }
+
+        abort() {
+            this.updating = false;
+        }
+    }
+
+    let mediaSource;
+    class FakeMediaSource extends EventTarget {
+        static isTypeSupported() { return true; }
+        readyState = 'closed';
+        sourceBuffer = new FakeSourceBuffer();
+        ended = deferred();
+
+        constructor() {
+            super();
+            mediaSource = this;
+        }
+
+        addSourceBuffer() { return this.sourceBuffer; }
+        endOfStream() {
+            this.readyState = 'ended';
+            this.ended.resolve();
+        }
+    }
+
+    const revoked = [];
+    const video = Object.assign(new EventTarget(), {
+        currentTime: 0,
+        loadCalls: 0,
+        load() { this.loadCalls++; },
+        removeAttribute(name) { if (name === 'src') delete this.src; },
+    });
+    const { startMpegTsPreview, stopMpegTsPreview } = loadPluginLogic({
+        mediaSourceClass: FakeMediaSource,
+        urlApi: {
+            createObjectURL: () => 'blob:mpeg-ts-preview',
+            revokeObjectURL: (url) => revoked.push(url),
+        },
+    });
+
+    try {
+        const state = startMpegTsPreview({ id: 'source', filePath: sourcePath }, video, {
+            durationSec: 1,
+            videoCodec: 'h264',
+            videoProfile: 'High',
+            videoLevel: 40,
+            audioCodec: 'aac',
+        }, assert.fail);
+        mediaSource.readyState = 'open';
+        mediaSource.dispatchEvent(new Event('sourceopen'));
+        await mediaSource.ended.promise;
+
+        assert.deepEqual(Buffer.concat(mediaSource.sourceBuffer.appended), fs.readFileSync(sourcePath));
+        stopMpegTsPreview(state);
+        assert.equal(state.readStream.destroyed, true);
+        assert.deepEqual(revoked, ['blob:mpeg-ts-preview']);
+        assert.equal(video.loadCalls, 1);
+    } finally {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+    }
 });
 
 test('custom resolution caps the longest edge and preserves aspect ratio', () => {

@@ -10,6 +10,9 @@ const VIDEO_EXTENSIONS = new Set([
     'mkv', 'mov', 'mp4', 'mpe', 'mpeg', 'mpg', 'mts', 'mxf', 'ogm', 'ogv',
     'qt', 'r3d', 'rm', 'rmvb', 'ts', 'vob', 'webm', 'wmv',
 ]);
+const MPEG_TRANSPORT_STREAM_EXTENSIONS = new Set(['ts', 'mts', 'm2ts']);
+const MPEG_TS_CHUNK_BYTES = 512 * 1024;
+const MPEG_TS_MAX_BUFFER_AHEAD_SEC = 15;
 
 // Keep receiver-sensitive browser host methods behind one local adapter.
 // Some Eagle Chromium versions reject detached native methods with
@@ -46,6 +49,7 @@ let currentEstimateAbortController = null;
 let activeEstimatePromise = null;
 let bulkActionInProgress = false;
 let probeCache = new Map(); // itemId -> Promise<srcMeta>, memoized ffprobe of the *original* file
+let activeMpegTsPreview = null;
 let estimateResults = new Map(); // itemId -> latest size-estimate status/result text
 let itemRows = new Map(); // itemId -> <li> element, grown via appendItemRows() as new items are queued
 let selectedForBulk = new Set(); // itemIds selected via click/ctrl+click/shift+click
@@ -219,7 +223,7 @@ function setupMarqueeSelect(panelEl, marqueeEl) {
 
     trackDrag(panelEl, {
         shouldStart: (event) => event.button === 0
-            && !event.target.closest('button, input, summary, #selection-help-popover'),
+            && !event.target.closest('li, button, input, summary, #selection-help-popover'),
         onStart: (event) => {
             document.getElementById('item-list').focus();
             draggedEnough = false;
@@ -255,9 +259,8 @@ function setupMarqueeSelect(panelEl, marqueeEl) {
         },
     });
 
-    // A drag that starts on a row still emits a click on mouseup. Swallow
-    // that synthetic click so the rectangle selection is not replaced by a
-    // single-item selection.
+    // A drag can still emit a click on mouseup. Swallow that synthetic click
+    // so the rectangle selection is not replaced by a single-item selection.
     panelEl.addEventListener('click', (event) => {
         if (!suppressNextClick) return;
         suppressNextClick = false;
@@ -666,6 +669,26 @@ function isVideoItem(item) {
     return type === 'video' || type.startsWith('video/');
 }
 
+function isMpegTransportStreamItem(item) {
+    const extension = String(item?.ext || require('path').extname(item?.filePath || ''))
+        .replace(/^\./, '')
+        .toLowerCase();
+    return MPEG_TRANSPORT_STREAM_EXTENSIONS.has(extension);
+}
+
+function mpegTsMimeType(sourceMeta) {
+    if (String(sourceMeta?.videoCodec || '').toLowerCase() !== 'h264') return null;
+    const videoCodec = h264CodecString(sourceMeta.videoProfile, sourceMeta.videoLevel);
+    if (!videoCodec) return null;
+
+    const codecs = [videoCodec];
+    if (sourceMeta.audioCodec) {
+        if (String(sourceMeta.audioCodec).toLowerCase() !== 'aac') return null;
+        codecs.push('mp4a.40.2');
+    }
+    return `video/mp2t; codecs="${codecs.join(', ')}"`;
+}
+
 // Called on the initial open (selectedItems starts empty, so this simply
 // loads the current selection) and every time the user selects different
 // videos in Eagle and re-runs the plugin while it's already open (Eagle
@@ -691,7 +714,7 @@ async function loadSelectedItems() {
     const hadItemsBefore = selectedItems.length > 0;
     selectedItems.push(...newItems);
     appendItemRows(newItems);
-    if (!activeItemId) selectItem(newItems[0].id);
+    if (!activeItemId) selectSingle(newItems[0].id);
     updateStartButtonState();
 
     log(hadItemsBefore
@@ -710,6 +733,123 @@ function probeOriginal(item) {
         }));
     }
     return probeCache.get(item.id);
+}
+
+function stopMpegTsPreview(state = activeMpegTsPreview) {
+    if (!state || state.cancelled) return;
+    state.cancelled = true;
+    if (activeMpegTsPreview === state) activeMpegTsPreview = null;
+
+    state.video.removeEventListener('timeupdate', state.onTimeUpdate);
+    state.mediaSource.removeEventListener('sourceopen', state.onSourceOpen);
+    if (state.sourceBuffer) {
+        state.sourceBuffer.removeEventListener('updateend', state.onUpdateEnd);
+        state.sourceBuffer.removeEventListener('error', state.onSourceBufferError);
+        try {
+            if (state.sourceBuffer.updating) state.sourceBuffer.abort();
+        } catch (_) {}
+    }
+    if (state.readStream) {
+        state.readStream.removeAllListeners();
+        state.readStream.destroy();
+    }
+    state.video.removeAttribute('src');
+    state.video.load();
+    URL.revokeObjectURL(state.objectUrl);
+}
+
+function failMpegTsPreview(state, error) {
+    if (state.cancelled) return;
+    const onError = state.onError;
+    stopMpegTsPreview(state);
+    onError(error);
+}
+
+function bufferedAhead(video, sourceBuffer) {
+    if (!sourceBuffer.buffered.length) return 0;
+    return Math.max(0, sourceBuffer.buffered.end(sourceBuffer.buffered.length - 1) - video.currentTime);
+}
+
+function pumpMpegTsPreview(state) {
+    const { mediaSource, sourceBuffer } = state;
+    if (state.cancelled || !sourceBuffer || sourceBuffer.updating || mediaSource.readyState !== 'open') return;
+    if (bufferedAhead(state.video, sourceBuffer) >= MPEG_TS_MAX_BUFFER_AHEAD_SEC) return;
+
+    if (state.pendingChunk) {
+        const chunk = state.pendingChunk;
+        state.pendingChunk = null;
+        try {
+            sourceBuffer.appendBuffer(chunk.buffer.slice(chunk.byteOffset, chunk.byteOffset + chunk.byteLength));
+        } catch (error) {
+            failMpegTsPreview(state, error);
+        }
+        return;
+    }
+    if (state.streamEnded) {
+        try {
+            mediaSource.endOfStream();
+        } catch (error) {
+            failMpegTsPreview(state, error);
+        }
+        return;
+    }
+    state.readStream?.resume();
+}
+
+function startMpegTsPreview(item, video, sourceMeta, onError) {
+    stopMpegTsPreview();
+    const mimeType = mpegTsMimeType(sourceMeta);
+    if (!mimeType) throw new Error('此 TS 編碼無法直接預覽（僅支援 H.264 / AAC）');
+    if (typeof MediaSource === 'undefined' || !MediaSource.isTypeSupported(mimeType)) {
+        throw new Error('此版本 Chromium 不支援 MPEG-TS 串流預覽');
+    }
+
+    const mediaSource = new MediaSource();
+    const state = {
+        cancelled: false,
+        itemId: item.id,
+        mediaSource,
+        objectUrl: URL.createObjectURL(mediaSource),
+        onError,
+        pendingChunk: null,
+        readStream: null,
+        sourceBuffer: null,
+        streamEnded: false,
+        video,
+    };
+    state.onTimeUpdate = () => pumpMpegTsPreview(state);
+    state.onUpdateEnd = () => pumpMpegTsPreview(state);
+    state.onSourceBufferError = () => failMpegTsPreview(state, new Error('MPEG-TS 資料無法解析'));
+    state.onSourceOpen = () => {
+        if (state.cancelled) return;
+        try {
+            state.sourceBuffer = mediaSource.addSourceBuffer(mimeType);
+            state.sourceBuffer.addEventListener('updateend', state.onUpdateEnd);
+            state.sourceBuffer.addEventListener('error', state.onSourceBufferError);
+            if (sourceMeta.durationSec > 0) mediaSource.duration = sourceMeta.durationSec;
+            state.readStream = require('fs').createReadStream(item.filePath, {
+                highWaterMark: MPEG_TS_CHUNK_BYTES,
+            });
+            state.readStream.on('data', (chunk) => {
+                state.readStream.pause();
+                state.pendingChunk = chunk;
+                pumpMpegTsPreview(state);
+            });
+            state.readStream.on('end', () => {
+                state.streamEnded = true;
+                pumpMpegTsPreview(state);
+            });
+            state.readStream.on('error', (error) => failMpegTsPreview(state, error));
+        } catch (error) {
+            failMpegTsPreview(state, error);
+        }
+    };
+
+    activeMpegTsPreview = state;
+    video.addEventListener('timeupdate', state.onTimeUpdate);
+    mediaSource.addEventListener('sourceopen', state.onSourceOpen, { once: true });
+    video.src = state.objectUrl;
+    return state;
 }
 
 // ---- middle panel: synced dual video preview (original + result) ----
@@ -1078,6 +1218,7 @@ function pausePreviewPlayback() {
 function releasePreviewMediaSources() {
     pausePreviewPlayback();
     cancelPendingVideoReadyWaits('preparation');
+    stopMpegTsPreview();
     previewController.releaseSources();
 }
 
@@ -1326,6 +1467,7 @@ function renderActivePreview(resumeTime = null, preserveZoom = false) {
     if (preserveZoom) applyPreviewZoom();
     else resetPreviewZoom();
     pausePreviewPlayback();
+    stopMpegTsPreview();
 
     const item = selectedItems.find((it) => it.id === activeItemId);
     if (!item) {
@@ -1376,16 +1518,30 @@ function renderActivePreview(resumeTime = null, preserveZoom = false) {
 
     originalPlaceholder.hidden = true;
     primaryPair.original.hidden = false;
-    document.getElementById('preview-play-pause').disabled = false;
-    document.getElementById('preview-seek').disabled = false;
-    primaryPair.original.onerror = () => {
+    const isTransportStream = isMpegTransportStreamItem(item);
+    document.getElementById('preview-play-pause').disabled = isTransportStream;
+    document.getElementById('preview-seek').disabled = isTransportStream;
+    const showUnsupportedOriginal = (message = '瀏覽器不支援此影片格式') => {
         if (activeItemId !== requestedItemId) return;
+        stopMpegTsPreview();
         pausePreviewPlayback();
         primaryPair.original.hidden = true;
         originalPlaceholder.hidden = false;
         document.getElementById('preview-play-pause').disabled = true;
         document.getElementById('preview-seek').disabled = true;
-        metaOriginal.textContent = '瀏覽器不支援此影片格式';
+        metaOriginal.textContent = message;
+    };
+    let mpegTsFailureHandled = false;
+    const handleMpegTsFailure = (error) => {
+        if (mpegTsFailureHandled || activeItemId !== requestedItemId) return;
+        mpegTsFailureHandled = true;
+        log(`MPEG-TS 串流預覽失敗: ${item.name} - ${error.message}`);
+        showUnsupportedOriginal(error.message || 'MPEG-TS 串流預覽失敗');
+    };
+    primaryPair.original.onerror = () => {
+        if (activeItemId !== requestedItemId) return;
+        if (isTransportStream) handleMpegTsFailure(new Error('MPEG-TS 串流預覽失敗'));
+        else showUnsupportedOriginal();
     };
     primaryPair.original.onloadedmetadata = () => {
         if (activeItemId !== requestedItemId) return;
@@ -1397,19 +1553,29 @@ function renderActivePreview(resumeTime = null, preserveZoom = false) {
     primaryPair.original.onloadeddata = () => {
         if (activeItemId !== requestedItemId) return;
         originalPlaceholder.hidden = true;
+        document.getElementById('preview-play-pause').disabled = false;
+        document.getElementById('preview-seek').disabled = false;
         presentFirstPreviewFrame(primaryPair.original).catch(() => {});
     };
-    primaryPair.original.src = fileUrlFor(item.filePath);
+    if (!isTransportStream) primaryPair.original.src = fileUrlFor(item.filePath);
     bufferPair.original.removeAttribute('src');
-    metaOriginal.textContent = '讀取中...';
+    metaOriginal.textContent = isTransportStream ? '準備串流預覽...' : '讀取中...';
     probeOriginal(item).then((srcMeta) => {
         if (activeItemId !== requestedItemId) return; // selection moved on before this resolved
         previewController.setDuration(srcMeta.durationSec || 0);
         metaOriginal.textContent = metaLine({ ...srcMeta, sizeBytes: item.size });
         handlePreviewTimeUpdate();
-    }).catch(() => {
+        if (isTransportStream) {
+            try {
+                startMpegTsPreview(item, primaryPair.original, srcMeta, handleMpegTsFailure);
+            } catch (error) {
+                handleMpegTsFailure(error);
+            }
+        }
+    }).catch((error) => {
         if (activeItemId !== requestedItemId) return;
-        metaOriginal.textContent = '讀取影片資訊失敗';
+        if (isTransportStream) handleMpegTsFailure(new Error(`讀取影片資訊失敗: ${error.message}`));
+        else metaOriginal.textContent = '讀取影片資訊失敗';
     });
 
     previewController.setResultAvailable(!!result);

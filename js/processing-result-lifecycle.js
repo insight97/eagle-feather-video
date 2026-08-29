@@ -94,18 +94,15 @@ class ProcessingResultLifecycle {
                 const tagTarget = replacement.item;
                 const originalTags = tagTarget.tags || [];
                 if (!this.tagsEqual(originalTags, updatedTags)) {
-                    if (replacement.reconciled) {
-                        tagUpdateError = new Error('Eagle 剛完成覆蓋，請稍後重試標籤');
+                    tagTarget.tags = updatedTags;
+                    try {
+                        // A timed-out replace can leave Eagle refreshing the
+                        // thumbnail briefly; retry tags only for that path.
+                        await this.saveAdapter.saveTags(tagTarget, { retry: replacement.reconciled });
+                    } catch (error) {
+                        tagTarget.tags = originalTags;
+                        tagUpdateError = error;
                         this.state.setFailedTagUpdate(itemId, { item: tagTarget, tags: updatedTags });
-                    } else {
-                        tagTarget.tags = updatedTags;
-                        try {
-                            await this.saveAdapter.saveTags(tagTarget);
-                        } catch (error) {
-                            tagTarget.tags = originalTags;
-                            tagUpdateError = error;
-                            this.state.setFailedTagUpdate(itemId, { item: tagTarget, tags: updatedTags });
-                        }
                     }
                 }
             } else {
@@ -153,7 +150,7 @@ class ProcessingResultLifecycle {
         const operation = Promise.resolve().then(async () => {
             item.tags = tags;
             try {
-                await this.saveAdapter.saveTags(item);
+                await this.saveAdapter.saveTags(item, { retry: true });
                 this.state.clearFailedTagUpdate(itemId);
                 return { status: 'tag-saved', item };
             } catch (error) {

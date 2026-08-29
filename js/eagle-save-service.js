@@ -4,12 +4,16 @@ class EagleSaveService {
         timeoutMs = 30000,
         reconcileAttempts = 6,
         reconcileDelayMs = 500,
+        tagRetryAttempts = 6,
+        tagRetryDelayMs = 1000,
         statFile = (filePath) => require('fs').promises.stat(filePath),
     } = {}) {
         this.eagle = eagleApi;
         this.timeoutMs = timeoutMs;
         this.reconcileAttempts = reconcileAttempts;
         this.reconcileDelayMs = reconcileDelayMs;
+        this.tagRetryAttempts = tagRetryAttempts;
+        this.tagRetryDelayMs = tagRetryDelayMs;
         this.statFile = statFile;
     }
 
@@ -61,9 +65,22 @@ class EagleSaveService {
         return itemId;
     }
 
-    async saveTags(item) {
-        const saved = await this.withTimeout(item.save(), 'Eagle 標籤更新逾時');
-        if (saved === false) throw new Error('Eagle 未完成標籤更新');
+    async saveTags(item, { retry = false } = {}) {
+        const attempts = retry ? Math.max(1, Number(this.tagRetryAttempts) || 1) : 1;
+        let lastError;
+        for (let attempt = 0; attempt < attempts; attempt++) {
+            try {
+                const saved = await this.withTimeout(item.save(), 'Eagle 標籤更新逾時');
+                if (saved === false) throw new Error('Eagle 未完成標籤更新');
+                return;
+            } catch (error) {
+                lastError = error;
+                if (attempt + 1 < attempts) {
+                    await new Promise((resolve) => setTimeout(resolve, this.tagRetryDelayMs));
+                }
+            }
+        }
+        throw lastError;
     }
 }
 
