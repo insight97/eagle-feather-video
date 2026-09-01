@@ -779,6 +779,7 @@ function loadPluginLogic({
     window: windowMock,
     mediaSourceClass,
     urlApi,
+    ffmpegClientClass = class {},
     compressionSchedulerClass = CompressionScheduler,
     processingResultLifecycleClass = ProcessingResultLifecycle,
 } = {}) {
@@ -790,7 +791,7 @@ function loadPluginLogic({
         PreviewController,
         VideoProcessing,
         ProcessingResultLifecycle: processingResultLifecycleClass,
-        FFmpegClient: class {},
+        FFmpegClient: ffmpegClientClass,
         Video2XClient: class {},
         FEATURES: { video2xUpscale: false },
         ItemStateStore: class {},
@@ -858,9 +859,14 @@ function loadPluginLogic({
         releasePreviewMediaSources,
         restorePreviewTime,
         seekPreviewTo,
+        showPreview,
         setPreviewRotation,
         startMpegTsPreview,
         stopMpegTsPreview,
+        setPreviewSelectionForTest: (items, itemId) => {
+            selectedItems = items;
+            activeItemId = itemId;
+        },
         setPreviewTestState: (state) => {
             previewController.exitSampleMode();
             previewController.clearSample();
@@ -2404,6 +2410,69 @@ test('preview briefly plays muted until Chromium presents the first frame', asyn
     assert.equal(playCalls, 1);
     assert.equal(video.paused, true);
     assert.equal(video.muted, false);
+});
+
+test('compression completion leaves the preview paused', () => {
+    class TestResults {
+        constructor() { this.result = null; }
+        publish(result) { this.result = result; }
+        getPending() { return this.result; }
+        getResult() { return this.result; }
+        getFailedTagUpdate() { return null; }
+        hasActiveOperation() { return false; }
+        pendingCount() { return this.result ? 1 : 0; }
+        hasPending() { return !!this.result; }
+    }
+
+    const makeElement = () => ({
+        classList: { remove() {}, toggle() {}, add() {} },
+        dataset: {},
+        disabled: false,
+        hidden: false,
+        querySelector: () => ({ hidden: false }),
+        querySelectorAll: () => [],
+        setAttribute() {},
+        textContent: '',
+        title: '',
+        value: '0',
+    });
+    const elements = new Map();
+    const documentMock = {
+        getElementById(id) {
+            if (!elements.has(id)) elements.set(id, makeElement());
+            return elements.get(id);
+        },
+        querySelectorAll: () => [],
+    };
+    const { showPreview, setPreviewSelectionForTest, setPreviewTestState } = loadPluginLogic({
+        document: documentMock,
+        ffmpegClientClass: class {
+            probe() { return Promise.resolve({ durationSec: 4, sizeBytes: 100 }); }
+        },
+        processingResultLifecycleClass: TestResults,
+    });
+    const original = new FakeMediaVideo();
+    setPreviewTestState({
+        primary: original,
+        buffer: new FakeMediaVideo(),
+        result: new FakeMediaVideo(),
+        resultBuffer: new FakeMediaVideo(),
+    });
+    const item = { id: 'completed-clip', name: 'clip', ext: 'mp4', filePath: '/videos/clip.mp4', size: 100 };
+    setPreviewSelectionForTest([item], item.id);
+
+    showPreview(item, '/tmp/completed-clip.mp4', {
+        srcMeta: { sizeBytes: 100, durationSec: 4 },
+        outMeta: { sizeBytes: 80, durationSec: 4 },
+        tagRules: { remove: [], add: [] },
+        resultLabel: '壓縮後',
+        processingMode: 'compress',
+        rotation: 0,
+    });
+    original.onloadeddata();
+
+    assert.equal(original.playCalls, 0);
+    assert.equal(original.paused, true);
 });
 
 test('preview timeline falls back to probed duration for WebM Infinity metadata', () => {

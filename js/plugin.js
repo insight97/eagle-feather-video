@@ -1444,7 +1444,7 @@ function exitSamplePreview() {
     renderActivePreview(resumeTime, true);
 }
 
-function renderActivePreview(resumeTime = null, preserveZoom = false) {
+function renderActivePreview(resumeTime = null, preserveZoom = false, { primeFirstFrame = true } = {}) {
     // Any other reason to re-render (item switch, a real result arriving,
     // save/discard, etc.) invalidates whatever sample was being compared.
     if (previewController.isSampleMode()) resetSampleMode();
@@ -1555,7 +1555,7 @@ function renderActivePreview(resumeTime = null, preserveZoom = false) {
         originalPlaceholder.hidden = true;
         document.getElementById('preview-play-pause').disabled = false;
         document.getElementById('preview-seek').disabled = false;
-        presentFirstPreviewFrame(primaryPair.original).catch(() => {});
+        if (primeFirstFrame) presentFirstPreviewFrame(primaryPair.original).catch(() => {});
     };
     if (!isTransportStream) primaryPair.original.src = fileUrlFor(item.filePath);
     bufferPair.original.removeAttribute('src');
@@ -1809,7 +1809,9 @@ function showPreview(item, outputPath, { srcMeta, outMeta, tagRules, resultLabel
     // A full encode may finish while the user is comparing a sample in a
     // separate FFmpeg process. Keep the sample visible; exiting sample mode
     // will render the newly completed pending result.
-    if (item.id === activeItemId && !previewController.isSampleMode()) renderActivePreview();
+    if (item.id === activeItemId && !previewController.isSampleMode()) {
+        renderActivePreview(null, false, { primeFirstFrame: false });
+    }
 }
 
 function setPreviewActionsDisabled(disabled) {
