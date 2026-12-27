@@ -2967,6 +2967,18 @@ test('preview fit accounts for quarter-turn dimensions on both comparison sides'
     assert.equal(result.style.height, '300px');
 });
 
+test('a downscaled portrait result is displayed at the same size as its original', () => {
+    const { setPreviewRotation, setPreviewTestState } = loadPluginLogic();
+    const pane = { clientWidth: 600, clientHeight: 900 };
+    const primary = fakeVideo({ videoWidth: 1080, videoHeight: 1920, parentElement: pane });
+    const result = fakeVideo({ videoWidth: 404, videoHeight: 720, parentElement: pane });
+    setPreviewTestState({ primary, buffer: fakeVideo(), result, resultAvailable: true });
+
+    setPreviewRotation(0);
+    assert.equal(primary.style.height, '900px');
+    assert.equal(result.style.height, '900px');
+});
+
 test('preview zoom preserves a dragged focal point and recenters at minimum', () => {
     const { getPreviewZoom, setPreviewTestState, zoomPreviewBy } = loadPluginLogic();
     const primary = fakeVideo();

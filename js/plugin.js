@@ -953,7 +953,9 @@ function previewVideoFitSize(video, rotation) {
     const quarterTurn = [90, 270].includes(rotation);
     const displayedWidth = quarterTurn ? videoHeight : videoWidth;
     const displayedHeight = quarterTurn ? videoWidth : videoHeight;
-    const fitScale = Math.min(1, paneWidth / displayedWidth, paneHeight / displayedHeight);
+    // Upscaling is intentional: a resolution-capped encode must fill the same
+    // box as its higher-resolution original to be comparable.
+    const fitScale = Math.min(paneWidth / displayedWidth, paneHeight / displayedHeight);
     return { width: videoWidth * fitScale, height: videoHeight * fitScale };
 }
 
@@ -2595,6 +2597,8 @@ eagle.onPluginCreate(async (plugin) => {
     const previewViewport = document.getElementById('preview-viewport');
     previewViewport.addEventListener('wheel', handlePreviewWheel, { passive: false });
     window.addEventListener('resize', applyPreviewZoom);
+    // videoWidth/videoHeight reset on every source change, so refit once known.
+    allPreviewVideos().forEach((video) => video.addEventListener('loadedmetadata', applyPreviewZoom));
     setupPreviewDrag(previewViewport);
 
     setupResizer(document.querySelector('.resizer[data-resizer="left"]'), document.getElementById('left-panel'), {
