@@ -1728,6 +1728,8 @@ test('custom resolution caps the longest edge and preserves aspect ratio', () =>
     assert.equal(shouldApplyResolutionLimit({ resolution: 'custom', customLongEdge: 2560 }, { width: 1440, height: 2560 }), false);
     assert.equal(shouldApplyResolutionLimit({ resolution: '1080p' }, { width: 3840, height: 2160 }), true);
     assert.equal(shouldApplyResolutionLimit({ resolution: '1080p' }, { width: 1920, height: 1080 }), false);
+    assert.equal(shouldApplyResolutionLimit({ resolution: '1080p' }, { width: 1080, height: 1920 }), false);
+    assert.equal(shouldApplyResolutionLimit({ resolution: '720p' }, { width: 1080, height: 1920 }), true);
 });
 
 test('rotation filters compose before resolution scaling and clear output orientation metadata', () => {
@@ -1738,7 +1740,7 @@ test('rotation filters compose before resolution scaling and clear output orient
     assert.equal(buildVideoFilter({ rotation: 180, resolution: 'original' }), 'hflip,vflip');
     assert.equal(
         buildVideoFilter({ rotation: 90, resolution: '1080p' }),
-        'transpose=clock,scale=-2:trunc(min(1080\\,ih)/2)*2',
+        'transpose=clock,scale=if(gt(iw\\,ih)\\,-2\\,trunc(min(1080\\,iw)/2)*2):if(gt(iw\\,ih)\\,trunc(min(1080\\,ih)/2)*2\\,-2)',
     );
 
     const args = new FFmpegClient().buildArgs({

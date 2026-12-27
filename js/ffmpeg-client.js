@@ -23,10 +23,9 @@ const FORMAT_PROFILES = {
     'webm-vp9': { container: 'webm', videoCodec: 'libvpx-vp9', presetMode: 'vp9', audioCodec: 'libopus', nvencCodec: null },
 };
 
-// Resolution cap presets -> target longest-edge-independent height, applied
-// via scale=-2:H (keeps aspect ratio, -2 forces an even width as most
-// encoders require even dimensions).
-const RESOLUTION_HEIGHT = {
+// Resolution cap presets -> maximum short edge, so portrait and landscape
+// sources of the same size are capped alike.
+const RESOLUTION_SHORT_EDGE = {
     original: null,
     '2160p': 2160,
     '1440p': 1440,
@@ -70,6 +69,13 @@ function customLongEdgeScaleFilter(longEdge) {
     // normal compression mode.
     const ratio = `min(1\\,${longEdge}/max(iw\\,ih))`;
     return `scale=trunc(iw*${ratio}/2)*2:trunc(ih*${ratio}/2)*2`;
+}
+
+function shortEdgeScaleFilter(shortEdge) {
+    // -2 derives the long edge from the aspect ratio with an even value.
+    // min() prevents upscaling; commas inside expressions must be escaped.
+    const cap = (side) => `trunc(min(${shortEdge}\\,${side})/2)*2`;
+    return `scale=if(gt(iw\\,ih)\\,-2\\,${cap('iw')}):if(gt(iw\\,ih)\\,${cap('ih')}\\,-2)`;
 }
 
 function rotationVideoFilter(rotation) {
@@ -135,15 +141,11 @@ function buildVideoFilter(settings) {
     const rotationFilter = rotationVideoFilter(settings.rotation);
     if (rotationFilter) filters.push(rotationFilter);
 
-    const targetHeight = RESOLUTION_HEIGHT[settings.resolution];
+    const shortEdge = RESOLUTION_SHORT_EDGE[settings.resolution];
     if (settings.resolution === 'custom' && settings.customLongEdge) {
         filters.push(customLongEdgeScaleFilter(settings.customLongEdge));
-    } else if (targetHeight) {
-        // Commas inside a filter's function args must be escaped (they'd
-        // otherwise be read as the next filter argument). min(H,ih) keeps
-        // the video from being upscaled; trunc(.../2)*2 guarantees an even
-        // height for common 4:2:0 encoders.
-        filters.push(`scale=-2:trunc(min(${targetHeight}\\,ih)/2)*2`);
+    } else if (shortEdge) {
+        filters.push(shortEdgeScaleFilter(shortEdge));
     }
     return filters.join(',');
 }
@@ -155,8 +157,8 @@ function shouldApplyResolutionLimit(settings, media) {
     if (settings.resolution === 'custom') {
         return settings.customLongEdge > 0 && Math.max(width, height) > settings.customLongEdge;
     }
-    const targetHeight = RESOLUTION_HEIGHT[settings.resolution];
-    return targetHeight > 0 && height > targetHeight;
+    const shortEdge = RESOLUTION_SHORT_EDGE[settings.resolution];
+    return shortEdge > 0 && Math.min(width, height) > shortEdge;
 }
 
 function parseFfprobeStream(streams, type) {
